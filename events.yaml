@@ -1,0 +1,23 @@
+# events.yaml: the cross-module event catalog. Every entry needs a
+# producer and at least one consumer; saga steps need compensations.
+# CI fails unregistered and unhandled event types.
+#
+# DORMANT (no handlers registered, nothing emits these yet): assignment
+# lifecycle for the extraction future. Scope resolution today reads the
+# tenant record directly (fresh by construction); these events activate
+# only if we need reactivity (reconcile triggers, audit facts) or when
+# tenants/auth leave this database and the join dies (local replica
+# feed). Declared now so the contract exists before anyone needs it.
+events:
+  - type: tenant.assigned
+    producer: auth
+    consumers:
+      irovee-ee: tenant.resolve
+  - type: tenant.reassigned
+    producer: auth
+    consumers:
+      irovee-ee: tenant.resolve
+  - type: partner.suspended
+    producer: auth
+    consumers:
+      irovee-ee: registry.invalidate

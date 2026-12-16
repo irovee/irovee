@@ -1,0 +1,9 @@
+# Mover rule overrides (reviewed, per-table). Defaults come from PK
+# shape; use only when the default misreads intent.
+tables:
+  # String-PK platform seeds (platform-*-v1 slugs). Cast would abort
+  # (not uuid-shaped) and must never invent values: pilot takes fresh
+  # uuids, the legacy slug rides carried UNIQUE as legacy_id.
+  notification_template_catalog:
+    id_rule: synthetic-rename
+    reason: string-PK platform seeds are handles, not uuids

@@ -1,0 +1,11 @@
+{
+  "slug": "home",
+  "title": "Demo Store",
+  "blocks": [
+    { "type": "nav", "props": { "brand": "Demo Store" } },
+    { "type": "hero", "props": { "heading": "Hello", "sub": "Static storefront" } },
+    { "type": "productGrid", "props": { "data": "products", "limit": 2 } },
+    { "type": "mystery", "props": {} },
+    { "type": "footer", "props": { "note": "Demo" } }
+  ]
+}

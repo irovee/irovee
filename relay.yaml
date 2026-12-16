@@ -1,0 +1,6 @@
+# relay.yaml: coordinator mode plus declared joint pairs and
+# per-use-case approvals. Startup validation fails undeclared pairs.
+# Mode is configuration only — same module code under every mode.
+mode: inline-joint
+pairs: []
+approvals: []

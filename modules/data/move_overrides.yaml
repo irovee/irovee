@@ -1,0 +1,14 @@
+# move_overrides.yaml — operator overrides for scripts/translate-module.py.
+# Empty tables map: no id_rule override is active. Recorded manual fix
+# (translator cannot express this shape — do not delete this note):
+#
+# data_record_change_journal: legacy PK is sequence_id (bigserial) with a
+# separate business column "id" varchar(36) UNIQUE. The translator's
+# synthetic path emits pilot "id uuid PRIMARY KEY" AND carries the
+# business "id" verbatim, producing a duplicate-column DDL that Postgres
+# rejects. Hand fix (1:1, values preserved): synthetic pilot id (fresh
+# uuid, conflict on sequence_id which keeps UNIQUE), business id carried
+# as legacy_id varchar(36) NOT NULL UNIQUE (movelib maps pilot legacy_id
+# <- legacy id unconditionally). Verified: no partner columns anywhere in
+# modules/data/migrations (grep clean), so no partner scoping applies.
+tables: {}

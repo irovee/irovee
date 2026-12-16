@@ -1,0 +1,142 @@
+# registry.yaml: the module inventory. The harness refuses to mount
+# unlisted modules and refuses to boot with listed-but-missing modules.
+# Prefix and schema must equal the module name (CI-enforced).
+modules:
+  - name: notification
+    prefix: /notification/v1
+    schema: notification
+  - name: crm
+    prefix: /crm/v1
+    schema: crm
+  - name: site
+    prefix: /site/v1
+    schema: site
+  - name: auth
+    prefix: /auth/v1
+    schema: auth
+  - name: audit
+    prefix: /audit/v1
+    schema: audit
+  - name: social
+    prefix: /social/v1
+    schema: social
+  - name: loyalty
+    prefix: /loyalty/v1
+    schema: loyalty
+  - name: support
+    prefix: /support/v1
+    schema: support
+  - name: billing
+    prefix: /billing/v1
+    schema: billing
+  - name: payment
+    prefix: /payment/v1
+    schema: payment
+  - name: wallet
+    prefix: /wallet/v1
+    schema: wallet
+  - name: catalog
+    prefix: /catalog/v1
+    schema: catalog
+  - name: sales
+    prefix: /sales/v1
+    schema: sales
+  - name: purchase
+    prefix: /purchase/v1
+    schema: purchase
+  - name: integration
+    prefix: /integration/v1
+    schema: integration
+  - name: inventory
+    prefix: /inventory/v1
+    schema: inventory
+  - name: logistics
+    prefix: /logistics/v1
+    schema: logistics
+  - name: manufacturing
+    prefix: /manufacturing/v1
+    schema: manufacturing
+  - name: finance
+    prefix: /finance/v1
+    schema: finance
+  - name: accounting
+    prefix: /accounting/v1
+    schema: accounting
+  - name: expense
+    prefix: /expense/v1
+    schema: expense
+  - name: tax
+    prefix: /tax/v1
+    schema: tax
+  - name: asset
+    prefix: /asset/v1
+    schema: asset
+  - name: payroll
+    prefix: /payroll/v1
+    schema: payroll
+  - name: attendance
+    prefix: /attendance/v1
+    schema: attendance
+  - name: hr
+    prefix: /hr/v1
+    schema: hr
+  - name: recruiting
+    prefix: /recruiting/v1
+    schema: recruiting
+  - name: masterdata
+    prefix: /masterdata/v1
+    schema: masterdata
+  - name: translation
+    prefix: /translation/v1
+    schema: translation
+  - name: data
+    prefix: /data/v1
+    schema: data
+  - name: project
+    prefix: /project/v1
+    schema: project
+  - name: school
+    prefix: /school/v1
+    schema: school
+  - name: realestate
+    prefix: /realestate/v1
+    schema: realestate
+  - name: agri
+    prefix: /agri/v1
+    schema: agri
+  - name: egovernance
+    prefix: /egovernance/v1
+    schema: egovernance
+  - name: appointment
+    prefix: /appointment/v1
+    schema: appointment
+  - name: document
+    prefix: /document/v1
+    schema: document
+  - name: education
+    prefix: /education/v1
+    schema: education
+  - name: incomemonk
+    prefix: /incomemonk/v1
+    schema: incomemonk
+  - name: fractionalprop
+    prefix: /fractionalprop/v1
+    schema: fractionalprop
+  - name: erpvendor
+    prefix: /erpvendor/v1
+    schema: erpvendor
+  - name: analytics
+    prefix: /analytics/v1
+    schema: analytics
+  - name: workflow
+    prefix: /workflow/v1
+    schema: workflow
+  - name: ai
+    prefix: /ai/v1
+    schema: ai
+  - name: algotrade
+    prefix: /algotrade/v1
+    schema: algotrade
+  - name: shopping
+    prefix: /shopping/v1
+    schema: shopping

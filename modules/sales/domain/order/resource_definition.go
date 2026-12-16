@@ -1,0 +1,63 @@
+package order
+
+import (
+	"github.com/irovee/starter-base/metadata"
+)
+
+const TableName = "orders"
+
+var ResourceDefinition = metadata.BaseResource("Order", TableName, map[string]metadata.FieldDefinition{
+	"tenant_id":                metadata.LegacyTenantField(false),
+	"canceled_at":              metadata.NullableTimeField("CanceledAt", "canceled_at"),
+	"cart_id":                  metadata.NullableStringField("CartID", "cart_id"),
+	"checkout_idempotency_key": metadata.NullableStringField("CheckoutIdempotencyKey", "checkout_idempotency_key"),
+	"checkout_payload_hash":    metadata.NullableStringField("CheckoutPayloadHash", "checkout_payload_hash"),
+	"currency_code":            metadata.StringField("CurrencyCode", "currency_code", ""),
+	// legacy: carried-over customer_id (descriptor/reference, not a scope discriminator).
+	"customer_id":                   metadata.LegacyCarried(metadata.NullableStringField("CustomerID", "customer_id")),
+	"discount_cents":                metadata.BigIntField("DiscountCents", "discount_cents", false),
+	"email":                         metadata.NullableStringField("Email", "email"),
+	"financial_status":              metadata.StringField("FinancialStatus", "financial_status", ""),
+	"fulfillment_status":            metadata.StringField("FulfillmentStatus", "fulfillment_status", ""),
+	"number":                        metadata.StringField("Number", "number", ""),
+	"payment_reference_id":          metadata.NullableStringField("PaymentReferenceID", "payment_reference_id"),
+	"placed_at":                     metadata.NullableTimeField("PlacedAt", "placed_at"),
+	"shipping_cents":                metadata.BigIntField("ShippingCents", "shipping_cents", false),
+	"snapshot_version":              metadata.BigIntField("SnapshotVersion", "snapshot_version", false),
+	"source_channel_id":             metadata.NullableStringField("SourceChannelID", "source_channel_id"),
+	"status":                        metadata.StringField("Status", "status", ""),
+	"store_id":                      metadata.NullableStringField("StoreID", "store_id"),
+	"subtotal_cents":                metadata.BigIntField("SubtotalCents", "subtotal_cents", false),
+	"tax_cents":                     metadata.BigIntField("TaxCents", "tax_cents", false),
+	"total_cents":                   metadata.BigIntField("TotalCents", "total_cents", false),
+	"created_by":                    metadata.TextField("CreatedBy", "created_by"),
+	"updated_by":                    metadata.TextField("UpdatedBy", "updated_by"),
+	"checkout_id":                   metadata.UUIDField("CheckoutID", "checkout_id", true),
+	"checkout_version":              metadata.BigIntField("CheckoutVersion", "checkout_version", true),
+	"checkout_digest":               metadata.NullableStringField("CheckoutDigest", "checkout_digest"),
+	"channel_ref":                   metadata.NullableStringField("ChannelRef", "channel_ref"),
+	"guest_contact_ref":             metadata.NullableStringField("GuestContactRef", "guest_contact_ref"),
+	"customer_snapshot_id":          metadata.UUIDField("CustomerSnapshotID", "customer_snapshot_id", true),
+	"customer_snapshot_digest":      metadata.NullableStringField("CustomerSnapshotDigest", "customer_snapshot_digest"),
+	"billing_address_json":          metadata.JSONField("BillingAddressJson", "billing_address_json"),
+	"shipping_address_json":         metadata.JSONField("ShippingAddressJson", "shipping_address_json"),
+	"currency_exponent":             metadata.IntField("CurrencyExponent", "currency_exponent", "2"),
+	"promotion_decision_ref":        metadata.NullableStringField("PromotionDecisionRef", "promotion_decision_ref"),
+	"tax_quote_id":                  metadata.UUIDField("TaxQuoteID", "tax_quote_id", true),
+	"tax_decision_digest":           metadata.NullableStringField("TaxDecisionDigest", "tax_decision_digest"),
+	"reservation_group_id":          metadata.UUIDField("ReservationGroupID", "reservation_group_id", true),
+	"payment_terms_mode":            metadata.NullableStringField("PaymentTermsMode", "payment_terms_mode"),
+	"purchase_order_ref":            metadata.NullableStringField("PurchaseOrderRef", "purchase_order_ref"),
+	"capture_policy":                metadata.NullableStringField("CapturePolicy", "capture_policy"),
+	"version":                       metadata.BigIntField("Version", "version", false),
+	"captured_minor":                metadata.BigIntField("CapturedMinor", "captured_minor", false),
+	"refunded_minor":                metadata.BigIntField("RefundedMinor", "refunded_minor", false),
+	"recovery_status":               metadata.EnumField("RecoveryStatus", "recovery_status", []string{"none", "confirm", "defer", "compensation_required"}),
+	"recovery_command_id":           metadata.UUIDField("RecoveryCommandID", "recovery_command_id", true),
+	"recovery_reason":               metadata.TextField("RecoveryReason", "recovery_reason"),
+	"recovery_source_evidence_refs": metadata.JSONField("RecoverySourceEvidenceRefs", "recovery_source_evidence_refs"),
+	"recovery_request_digest":       metadata.NullableStringField("RecoveryRequestDigest", "recovery_request_digest"),
+	"recovery_result_digest":        metadata.NullableStringField("RecoveryResultDigest", "recovery_result_digest"),
+	"recovery_event_id":             metadata.UUIDField("RecoveryEventID", "recovery_event_id", true),
+	"recovery_audit_event_id":       metadata.UUIDField("RecoveryAuditEventID", "recovery_audit_event_id", true),
+})

@@ -1,0 +1,19 @@
+# Mover rule overrides (reviewed, per-table). Defaults come from PK
+# shape; use only when the default misreads intent.
+tables:
+  # Inline `--` comment lines inside the legacy CREATE TABLE statement
+  # (000197_storefront_checkout_runtime.up.sql: `--- preceding ...`
+  # comment between the table-name line and the column list) defeat the
+  # translator's CREATE TABLE parser: PK and the `id` column are lost and
+  # the table falls back to synthetic. Verified final legacy shape via
+  # psql \d on a scratch DB with all 159 migrations applied:
+  # `id uuid PRIMARY KEY` + `CHECK (uuid_extract_version(id) = 7)`.
+  # Pilot DDL already carries `id uuid PRIMARY KEY`; the mover must
+  # preserve values 1:1 (direct), not mint fresh uuids (synthetic would
+  # also break re-run idempotency: ON CONFLICT on a fresh id never hits).
+  shopping_storefront_delivery_offers:
+    id_rule: direct
+    reason: inline-comment inside legacy CREATE TABLE hid uuid PK; psql-verified id uuid PRIMARY KEY, values must carry 1:1
+  shopping_storefront_checkout_intents:
+    id_rule: direct
+    reason: inline-comment inside legacy CREATE TABLE hid uuid PK; psql-verified id uuid PRIMARY KEY, values must carry 1:1

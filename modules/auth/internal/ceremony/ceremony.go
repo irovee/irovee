@@ -54,6 +54,10 @@ type Config struct {
 	LockDuration time.Duration
 	// CodeAttempts caps verification-code guesses. Default 5.
 	CodeAttempts int
+	// Env selects issuance prefixes: only live/prod/production mint
+	// pk_live_/cs_live_ values; everything else (including empty)
+	// mints test prefixes. Fail-safe default, never live by default.
+	Env string
 }
 
 func (c Config) withDefaults() Config {

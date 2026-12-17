@@ -216,21 +216,55 @@ func (s *Store) ConsumeRefreshToken(ctx context.Context, ex Querier, id, replace
 }
 
 // FlagRefreshReuse marks a consumed token presented again (replay attack
-// signal) and revokes its whole family plus the bound session.
+// signal) and revokes its whole family plus the affected sessions.
+//
+// Carried reference parity (modules/auth refreshtoken_repo): every
+// non-revoked family token is revoked — consumed ones included, so a
+// stolen chain cannot be resumed from any link — and all live sessions
+// bound to the token's (realm, account, application, client) scope go
+// down with it, not just the single bound session. The presented token
+// keeps reuse_detected_at as the forensic marker.
 func (s *Store) FlagRefreshReuse(ctx context.Context, ex Querier, tokenID string, now time.Time) error {
-	if _, err := ex.Exec(ctx, `UPDATE auth.refresh_tokens SET reuse_detected_at = $2, status = 'revoked',
-		revocation_reason = 'reuse_detected', updated_at = $2 WHERE id = $1::uuid`, tokenID, now); err != nil {
+	var realmID, accountID, applicationID, clientID, sessionID string
+	if err := ex.QueryRow(ctx, `SELECT COALESCE(realm_id::text,''),
+		COALESCE(account_id::text,''), COALESCE(application_id::text,''),
+		COALESCE(client_id::text,''), COALESCE(session_id::text,'')
+		FROM auth.refresh_tokens WHERE id = $1::uuid`,
+		tokenID).Scan(&realmID, &accountID, &applicationID, &clientID, &sessionID); err != nil {
 		return err
 	}
 	if _, err := ex.Exec(ctx, `UPDATE auth.refresh_tokens SET status = 'revoked',
-		revocation_reason = 'family_reuse', updated_at = $2
+		revocation_reason = 'family_reuse', revoked_at = $2, updated_at = $2
 		WHERE refresh_family_id = (SELECT refresh_family_id FROM auth.refresh_tokens WHERE id = $1::uuid)
-		AND status = 'active'`, tokenID, now); err != nil {
+		AND status <> 'revoked'`, tokenID, now); err != nil {
 		return err
+	}
+	if _, err := ex.Exec(ctx, `UPDATE auth.refresh_tokens SET reuse_detected_at = $2,
+		revocation_reason = 'reuse_detected', updated_at = $2 WHERE id = $1::uuid`, tokenID, now); err != nil {
+		return err
+	}
+	// NOTE: auth.refresh_families rows are deliberately untouched:
+	// nothing in the carried reference writes them on rotation or
+	// reuse, and the minimal 0001 schema does not carry the table.
+	// Family revocation lives at token level (above), which is the
+	// cutover-relevant behavior.
+	if _, err := ex.Exec(ctx, `UPDATE auth.sessions SET status = 'revoked', revoked_at = $1,
+		revoked_reason = 'refresh_reuse', updated_at = $1
+		WHERE revoked_at IS NULL
+		AND realm_id = $2::uuid AND account_id = $3::uuid
+		AND application_id = $4::uuid AND client_id = $5::uuid`,
+		now, realmID, accountID, applicationID, clientID); err != nil {
+		return err
+	}
+	// The bound session is inside the scope above, but revoke it by
+	// id as well so a scope mismatch can never leave it live.
+	if sessionID == "" {
+		return nil
 	}
 	_, err := ex.Exec(ctx, `UPDATE auth.sessions SET status = 'revoked', revoked_at = $2,
 		revoked_reason = 'refresh_reuse', updated_at = $2
-		WHERE id IN (SELECT session_id FROM auth.refresh_tokens WHERE id = $1::uuid)`, tokenID, now)
+		WHERE id = $1::uuid AND revoked_at IS NULL`,
+		sessionID, now)
 	return err
 }
 

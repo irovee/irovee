@@ -196,6 +196,29 @@ func RefreshSessionToken(ctx context.Context, st *store.Store, tx pgx.Tx, cfg Co
 		if err := st.FlagRefreshReuse(ctx, tx, tok.ID, now); err != nil {
 			return IssuedPair{}, err
 		}
+		// Audit the replay: security_events requires a tenant, so
+		// tenantless deployments skip the row (same limitation as
+		// the carried reference audit writer).
+		if tok.TenantID != "" {
+			if err := RecordSecurityEvent(ctx, st, tx, SecurityEventParams{
+				TenantID:  tok.TenantID,
+				EventType: "refresh_token.reuse_detected",
+				UserID:    tok.AccountID,
+				ClientID:  tok.ClientID,
+				SessionID: tok.SessionID,
+				RiskLevel: "high",
+				Decision:  "deny",
+				ReasonCodes: []string{
+					"refresh_reuse",
+				},
+				Metadata: map[string]any{
+					"refresh_family_id": tok.RefreshFamilyID,
+					"token_id":          tok.ID,
+				},
+			}, now); err != nil {
+				return IssuedPair{}, err
+			}
+		}
 		return IssuedPair{}, ErrReuseDetected
 	}
 	if tok.Status != "active" {
@@ -236,6 +259,16 @@ func RefreshSessionToken(ctx context.Context, st *store.Store, tx pgx.Tx, cfg Co
 		AuthTime:    now, ContextType: tok.ContextType, LastSeenAt: now,
 		RealmID: tok.RealmID, ExpiresAt: now.Add(cfg.SessionTTL),
 	}
+	// Carry the user/client bindings forward so the rotated session
+	// keeps its admin/audit identity (rotation must not anonymize).
+	if prev, err := st.LookupSessionByID(ctx, tx, tok.SessionID); err == nil && prev != nil {
+		sess.UserID = prev.UserID
+		sess.ClientID = prev.ClientID
+		sess.IpAddress = prev.IpAddress
+		sess.UserAgent = prev.UserAgent
+		sess.MembershipID = prev.MembershipID
+		sess.ApplicationMembershipID = prev.ApplicationMembershipID
+	}
 	if err := st.CreateSessions(ctx, tx, sess); err != nil {
 		return IssuedPair{}, err
 	}
@@ -252,6 +285,20 @@ func RefreshSessionToken(ctx context.Context, st *store.Store, tx pgx.Tx, cfg Co
 		AssuranceLevel: tok.AssuranceLevel, ContextType: tok.ContextType,
 	}, nextHash, now.Add(cfg.RefreshTTL), now)
 	next.Generation = tok.Generation + 1
+	// Wave-2 carryover (cutover compat): the successor inherits the
+	// presented token's scope, subject, version, and outer bounds so
+	// rotation never widens access or resets policy version skew.
+	next.Scope = tok.Scope
+	next.Audience = tok.Audience
+	next.SubjectType = tok.SubjectType
+	next.SubjectID = tok.SubjectID
+	next.MembershipID = tok.MembershipID
+	next.ApplicationMembershipID = tok.ApplicationMembershipID
+	next.AuthorizationVersion = tok.AuthorizationVersion
+	next.SenderConstraintType = tok.SenderConstraintType
+	next.SenderConstraintValueHash = tok.SenderConstraintValueHash
+	next.AbsoluteExpiresAt = tok.AbsoluteExpiresAt
+	next.IdleExpiresAt = tok.IdleExpiresAt
 	next.SessionID = createdSess.ID
 	if err := st.CreateRefreshTokens(ctx, tx, next); err != nil {
 		return IssuedPair{}, err

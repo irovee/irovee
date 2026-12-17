@@ -155,18 +155,18 @@ type PartnerSignupEnrollment struct {
 // the signup gateway. Application/partner/tenant fields are never accepted
 // from a browser payload.
 type PartnerSignupEnrollmentRequest struct {
-	SignupRef          string
-	PartnerRef         string
-	EntryHost          string
-	OfferVersionRef    string
-	CustomerName       string
-	CustomerCode       string
-	AdministratorName  string
-	AdministratorEmail string
-	Branding           map[string]any
-	ApplicationID      string
-	ApplicationSlug    string
-	BillingTenantID    string
+	SignupRef          string         `json:"signup_ref"`
+	PartnerRef         string         `json:"partner_ref"`
+	EntryHost          string         `json:"entry_host"`
+	OfferVersionRef    string         `json:"offer_version_ref"`
+	CustomerName       string         `json:"customer_name"`
+	CustomerCode       string         `json:"customer_code"`
+	AdministratorName  string         `json:"administrator_name"`
+	AdministratorEmail string         `json:"administrator_email"`
+	Branding           map[string]any `json:"branding,omitempty"`
+	ApplicationID      string         `json:"-"`
+	ApplicationSlug    string         `json:"application_slug,omitempty"`
+	BillingTenantID    string         `json:"-"`
 }
 
 // PartnerSignupGateway is the in-process participant seam for partner

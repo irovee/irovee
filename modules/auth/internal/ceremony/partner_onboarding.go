@@ -64,18 +64,24 @@ type PartnerOnboardingDraft struct {
 	AgreementReference string
 }
 
-// PartnerOnboardingRun is the created draft run projection.
+// PartnerOnboardingRun is the onboarding run projection.
 type PartnerOnboardingRun struct {
-	ID            string
-	PartnerID     string
-	ActorID       string
-	Status        string
-	Version       int
-	RequestDigest string
-	Draft         map[string]any
-	Readiness     map[string]any
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	ID                  string
+	PartnerID           string
+	ActorID             string
+	Status              string
+	Version             int
+	RequestDigest       string
+	Draft               map[string]any
+	Readiness           map[string]any
+	OnboardingJourneyID string
+	WorkflowInstanceID  string
+	ApplicationID       string
+	SiteID              string
+	FailureCode         string
+	FailureMessage      string
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
 }
 
 func partnerIsLikelyApexHost(host string) bool {
@@ -177,59 +183,5 @@ func normalizePartnerOnboardingDraft(input PartnerOnboardingDraft) (map[string]a
 // CreatePartnerOnboardingDraft creates the partner registry row and its
 // draft partner_onboarding_runs row atomically.
 func CreatePartnerOnboardingDraft(ctx context.Context, st *store.Store, actorID string, input PartnerOnboardingDraft, now time.Time) (*PartnerOnboardingRun, error) {
-	if st == nil {
-		return nil, errors.New("ceremony: store is required")
-	}
-	actorID = strings.TrimSpace(actorID)
-	if actorID == "" {
-		return nil, fmt.Errorf("%w: platform administrator is required", ErrPartnerOnboardingInvalid)
-	}
-	if now.IsZero() {
-		now = time.Now().UTC()
-	}
-	now = now.UTC()
-	draft, digest, err := normalizePartnerOnboardingDraft(input)
-	if err != nil {
-		return nil, err
-	}
-	runID, err := newV7(now)
-	if err != nil {
-		return nil, err
-	}
-	partnerID, err := newV7(now)
-	if err != nil {
-		return nil, err
-	}
-	run := store.PartnerOnboardingDraftRow{
-		ID: runID, PartnerID: partnerID, ActorID: actorID, Status: "draft",
-		Version: 1, RequestDigest: digest, Draft: draft, Readiness: map[string]any{},
-		CreatedAt: now, UpdatedAt: now,
-	}
-	tx, err := st.Pool().Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			_ = tx.Rollback(ctx)
-		}
-	}()
-	name, _ := draft["partner_name"].(string)
-	slug, _ := draft["partner_slug"].(string)
-	if err := st.CreatePartnerOnboardingDraft(ctx, tx, run, name, slug, actorID, now); err != nil {
-		if constraint := store.PartnerUniqueViolationConstraint(err); strings.Contains(constraint, "slug") || strings.Contains(err.Error(), "slug") {
-			return nil, ErrPartnerOnboardingSlugConflict
-		}
-		return nil, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, err
-	}
-	committed = true
-	return &PartnerOnboardingRun{
-		ID: run.ID, PartnerID: run.PartnerID, ActorID: run.ActorID, Status: run.Status,
-		Version: run.Version, RequestDigest: run.RequestDigest, Draft: run.Draft,
-		Readiness: run.Readiness, CreatedAt: run.CreatedAt, UpdatedAt: run.UpdatedAt,
-	}, nil
+	return createPartnerOnboardingDraft(ctx, st, actorID, input, now, nil)
 }

@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/irovee/irovee/modules/auth/internal/ceremony"
+	"github.com/irovee/irovee/modules/auth/store"
 )
 
 const (
@@ -518,6 +519,28 @@ func partnerErrorStatus(err error) (int, string, string) {
 		return http.StatusBadRequest, "auth.partner_onboarding.invalid", err.Error()
 	case errors.Is(err, ceremony.ErrPartnerOnboardingSlugConflict):
 		return http.StatusConflict, "partner_slug_conflict", "partner slug is already registered"
+	case errors.Is(err, ceremony.ErrPartnerOnboardingNotFound):
+		return http.StatusNotFound, "partner_onboarding_not_found", "partner onboarding not found"
+	case errors.Is(err, ceremony.ErrPartnerOnboardingVersionStale):
+		return http.StatusConflict, "partner_onboarding_version_stale", "partner onboarding version is stale"
+	case errors.Is(err, ceremony.ErrPartnerOnboardingInvalidTransition):
+		return http.StatusConflict, "partner_onboarding_invalid_transition", "invalid partner onboarding transition"
+	case errors.Is(err, ceremony.ErrPartnerOnboardingReceiptForbidden):
+		return http.StatusForbidden, "auth.partner_onboarding.receipt_forbidden", err.Error()
+	case errors.Is(err, ceremony.ErrPartnerOnboardingReceiptInvalid):
+		return http.StatusBadRequest, "auth.partner_onboarding.receipt_invalid", err.Error()
+	case errors.Is(err, ceremony.ErrPartnerOnboardingReceiptConflict):
+		return http.StatusConflict, "auth.partner_onboarding.receipt_conflict", err.Error()
+	case errors.Is(err, ceremony.ErrPartnerOnboardingPortUnavailable):
+		return http.StatusServiceUnavailable, "auth.partner_onboarding.port_unavailable", "partner onboarding participant port is not configured"
+	case errors.Is(err, ceremony.ErrPartnerOnboardingProvisioningFailed):
+		return http.StatusBadGateway, "auth.partner_onboarding.provisioning_failed", "partner control-plane provisioning failed"
+	case errors.Is(err, ceremony.ErrPartnerApplicationUnavailable):
+		return http.StatusConflict, "auth.partner_application_unavailable", "partner application is unavailable"
+	case errors.Is(err, store.ErrPartnerWorkspaceModeDefaultMissing):
+		return http.StatusConflict, "auth.workspace_mode.default_missing", "single-tenant application has no default workspace"
+	case errors.Is(err, store.ErrPartnerWorkspaceModeDefaultMismatch):
+		return http.StatusConflict, "auth.workspace_mode.default_mismatch", "default workspace does not belong to the application"
 	case errors.Is(err, ceremony.ErrPartnerContinuityInvalid):
 		return http.StatusBadRequest, "auth.partner_continuity.invalid", err.Error()
 	case errors.Is(err, ceremony.ErrPartnerContinuityNotFound):

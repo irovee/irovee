@@ -24,6 +24,7 @@ var (
 	ErrPartnerScopeForbidden           = errors.New("ceremony: partner scope forbidden")
 	ErrPartnerNotFound                 = errors.New("ceremony: partner not found")
 	ErrPartnerSuspended                = errors.New("ceremony: partner is suspended")
+	ErrPartnerApplicationUnavailable   = errors.New("ceremony: partner application is unavailable")
 	ErrPartnerAdminInvalidRequest      = errors.New("ceremony: actor_id, partner_id, and email are required")
 	ErrPartnerAdminInviteNotFound      = errors.New("ceremony: partner admin invite not found")
 	ErrPartnerAdminInviteEmailMismatch = errors.New("ceremony: invite email does not match authenticated user")
@@ -109,6 +110,7 @@ type PartnerAdminService struct {
 	cfg           Config
 	now           func() time.Time
 	inviteBaseURL string
+	audit         PartnerLifecycleAuditHook
 }
 
 // PartnerAdminOption customizes the partner admin service.
@@ -126,6 +128,10 @@ func WithPartnerAdminInviteBaseURL(base string) PartnerAdminOption {
 	return func(s *PartnerAdminService) {
 		s.inviteBaseURL = strings.TrimRight(strings.TrimSpace(base), "/")
 	}
+}
+
+func WithPartnerAdminAuditHook(hook PartnerLifecycleAuditHook) PartnerAdminOption {
+	return func(s *PartnerAdminService) { s.audit = hook }
 }
 
 // NewPartnerAdminService builds the partner admin service. An empty
@@ -304,6 +310,17 @@ func (s *PartnerAdminService) CreateInvite(ctx context.Context, principal Partne
 		}
 		return PartnerAdminInvite{}, err
 	}
+	if err := emitPartnerLifecycleEvent(ctx, s.audit, tx, PartnerLifecycleEvent{
+		Action: "auth.partner_admin.invite.created", ActorID: actorID,
+		TargetType: "partner_admin_invite", TargetID: invite.ID, PartnerID: resolvedPartnerID,
+		OccurredAt: now,
+		Metadata: map[string]any{
+			"partner_id": resolvedPartnerID, "email": maskPartnerEmail(email),
+			"role": role,
+		},
+	}); err != nil {
+		return PartnerAdminInvite{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return PartnerAdminInvite{}, err
 	}
@@ -356,7 +373,54 @@ func (s *PartnerAdminService) AcceptInvite(ctx context.Context, actorID string, 
 	if err != nil {
 		return PartnerAdminMembership{}, err
 	}
+	// Provision or reuse a login-capable human identity in the partner
+	// application's realm for the invited address, copying the verified
+	// identifier and password credential from the accepting actor's account.
+	realmAccountID, realmCreated, err := s.store.EnsurePartnerRealmAccount(ctx, tx, invite.PartnerID, invite.Email, identifierHash, actorID, now)
+	if err != nil {
+		if errors.Is(err, store.ErrPartnerRealmActorIdentityMissing) {
+			return PartnerAdminMembership{}, ErrPartnerAdminInviteEmailMismatch
+		}
+		if errors.Is(err, pgx.ErrNoRows) {
+			return PartnerAdminMembership{}, ErrPartnerApplicationUnavailable
+		}
+		return PartnerAdminMembership{}, err
+	}
+	if strings.TrimSpace(realmAccountID) != "" && realmAccountID != actorID {
+		if _, err := s.store.UpsertPartnerAdminMembership(ctx, tx, invite.PartnerID, "user", realmAccountID, invite.Email, invite.Role, actorID, now); err != nil {
+			return PartnerAdminMembership{}, err
+		}
+	}
+	activated, err := s.store.EnsurePartnerAppAdministratorAccess(ctx, tx, invite.PartnerID, actorID, actorID, now)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return PartnerAdminMembership{}, ErrPartnerApplicationUnavailable
+		}
+		return PartnerAdminMembership{}, err
+	}
+	if strings.TrimSpace(realmAccountID) != "" && realmAccountID != actorID {
+		moreActivated, err := s.store.EnsurePartnerAppAdministratorAccess(ctx, tx, invite.PartnerID, realmAccountID, actorID, now)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return PartnerAdminMembership{}, ErrPartnerApplicationUnavailable
+			}
+			return PartnerAdminMembership{}, err
+		}
+		activated = append(activated, moreActivated...)
+	}
 	if err := s.store.AcceptPartnerAdminInvite(ctx, tx, invite.ID, actorID, now); err != nil {
+		return PartnerAdminMembership{}, err
+	}
+	if err := emitPartnerLifecycleEvent(ctx, s.audit, tx, PartnerLifecycleEvent{
+		Action: "auth.partner_admin.invite.accepted", ActorID: actorID,
+		TargetType: "partner_admin_membership", TargetID: membership.ID,
+		PartnerID: invite.PartnerID, OccurredAt: now,
+		Metadata: map[string]any{
+			"partner_id": invite.PartnerID, "email": maskPartnerEmail(invite.Email),
+			"role": invite.Role, "realm_account_created": realmCreated,
+			"realm_account_id": realmAccountID, "activated_application_ids": activated,
+		},
+	}); err != nil {
 		return PartnerAdminMembership{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -402,6 +466,14 @@ func (s *PartnerAdminService) RevokeInvite(ctx context.Context, principal Partne
 		if errors.Is(err, pgx.ErrNoRows) {
 			return PartnerAdminInvite{}, ErrPartnerAdminInviteNotFound
 		}
+		return PartnerAdminInvite{}, err
+	}
+	if err := emitPartnerLifecycleEvent(ctx, s.audit, tx, PartnerLifecycleEvent{
+		Action: "auth.partner_admin.invite.revoked", ActorID: actorID,
+		TargetType: "partner_admin_invite", TargetID: invite.ID,
+		PartnerID: invite.PartnerID, OccurredAt: now,
+		Metadata: map[string]any{"partner_id": invite.PartnerID, "reason": reason},
+	}); err != nil {
 		return PartnerAdminInvite{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -451,6 +523,14 @@ func (s *PartnerAdminService) RevokeMembership(ctx context.Context, principal Pa
 		if errors.Is(err, pgx.ErrNoRows) {
 			return PartnerAdminMembership{}, ErrPartnerAdminMembershipNotFound
 		}
+		return PartnerAdminMembership{}, err
+	}
+	if err := emitPartnerLifecycleEvent(ctx, s.audit, tx, PartnerLifecycleEvent{
+		Action: "auth.partner_admin.membership.revoked", ActorID: actorID,
+		TargetType: "partner_admin_membership", TargetID: membershipID,
+		PartnerID: record.PartnerID, OccurredAt: now,
+		Metadata: map[string]any{"partner_id": record.PartnerID, "reason": reason},
+	}); err != nil {
 		return PartnerAdminMembership{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -507,6 +587,19 @@ func partnerAdminInviteFromStore(row store.PartnerAdminInvite) PartnerAdminInvit
 		ExpiresAt: row.ExpiresAt, AcceptedAt: row.AcceptedAt, RevokedAt: row.RevokedAt,
 		RevokedReason: row.RevokedReason, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
 	}
+}
+
+func maskPartnerEmail(email string) string {
+	email = strings.ToLower(strings.TrimSpace(email))
+	at := strings.IndexByte(email, '@')
+	if at <= 0 {
+		return "***"
+	}
+	local := email[:at]
+	if len(local) <= 1 {
+		return "*" + email[at:]
+	}
+	return local[:1] + "***" + email[at:]
 }
 
 func partnerAdminMembershipFromStore(row store.PartnerAdminMembership) PartnerAdminMembership {

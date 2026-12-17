@@ -21,7 +21,11 @@ import (
 // PartnerOnboardingHTTPOptions configures the mounted partner onboarding
 // routes.
 type PartnerOnboardingHTTPOptions struct {
-	Now func() time.Time
+	Now          func() time.Time
+	AuditHook    ceremony.PartnerLifecycleAuditHook
+	Billing      ceremony.PartnerBillingParticipant
+	Site         ceremony.PartnerSiteParticipant
+	ControlPlane ceremony.PartnerControlPlaneProvisioner
 }
 
 type partnerOnboardingPackageRequest struct {
@@ -65,7 +69,28 @@ type partnerContinuityRequest struct {
 	Reason           string `json:"reason"`
 }
 
-// MountPartnerOnboarding registers partner onboarding draft routes.
+type partnerOnboardingUpdateRequest struct {
+	ExpectedVersion int `json:"expected_version"`
+	partnerOnboardingCreateRequest
+}
+
+type partnerOnboardingCommandRequest struct {
+	ExpectedVersion int    `json:"expected_version"`
+	Reason          string `json:"reason"`
+}
+
+type partnerOnboardingReadinessRequest struct {
+	ExpectedVersion int            `json:"expected_version"`
+	Gate            string         `json:"gate"`
+	Ready           bool           `json:"ready"`
+	Receipt         map[string]any `json:"receipt"`
+}
+
+type partnerOnboardingControlPlaneRequest struct {
+	ExpectedVersion int `json:"expected_version"`
+}
+
+// MountPartnerOnboarding registers partner onboarding lifecycle routes.
 func (h *Handler) MountPartnerOnboarding(mux *http.ServeMux, opts PartnerOnboardingHTTPOptions) {
 	if h == nil || h.store == nil || mux == nil {
 		return
@@ -74,13 +99,32 @@ func (h *Handler) MountPartnerOnboarding(mux *http.ServeMux, opts PartnerOnboard
 	if now == nil {
 		now = func() time.Time { return time.Now().UTC() }
 	}
-	po := &partnerOnboardingHTTP{store: h.store, now: now}
-	mux.HandleFunc("/v1/platform/partner-onboardings", po.createDraft)
+	svcOpts := []ceremony.PartnerOnboardingOption{ceremony.WithPartnerOnboardingClock(now)}
+	if opts.AuditHook != nil {
+		svcOpts = append(svcOpts, ceremony.WithPartnerOnboardingAuditHook(opts.AuditHook))
+	}
+	if opts.Billing != nil {
+		svcOpts = append(svcOpts, ceremony.WithPartnerOnboardingBilling(opts.Billing))
+	}
+	if opts.Site != nil {
+		svcOpts = append(svcOpts, ceremony.WithPartnerOnboardingSite(opts.Site))
+	}
+	if opts.ControlPlane != nil {
+		svcOpts = append(svcOpts, ceremony.WithPartnerOnboardingControlPlane(opts.ControlPlane))
+	}
+	svc, err := ceremony.NewPartnerOnboardingService(h.store, svcOpts...)
+	if err != nil {
+		return
+	}
+	po := &partnerOnboardingHTTP{svc: svc, now: now}
+	mux.HandleFunc("/v1/platform/partner-onboardings", po.collection)
+	mux.HandleFunc("/v1/platform/partner-onboardings/", po.item)
+	mux.HandleFunc("/v1/internal/partner-onboardings/", po.internalItem)
 }
 
 type partnerOnboardingHTTP struct {
-	store *store.Store
-	now   func() time.Time
+	svc *ceremony.PartnerOnboardingService
+	now func() time.Time
 }
 
 // MountPartnerContinuity registers internal partner customer continuity
@@ -103,29 +147,7 @@ type partnerContinuityHTTP struct {
 	now   func() time.Time
 }
 
-func (po *partnerOnboardingHTTP) createDraft(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
-	if field := partnerForbiddenAuthorityQuery(r); field != "" {
-		partnerWriteError(w, http.StatusBadRequest, "invalid_request", field+" is not accepted")
-		return
-	}
-	claims, ok := httpx.ClaimsFromContext(r.Context())
-	if !ok || claims == nil || strings.TrimSpace(claims.Subject) == "" {
-		partnerWriteError(w, http.StatusUnauthorized, "unauthorized", "authenticated user is required")
-		return
-	}
-	if !claims.PlatformAdmin {
-		partnerWriteError(w, http.StatusForbidden, "forbidden", "platform administrator is required")
-		return
-	}
-	var body partnerOnboardingCreateRequest
-	if err := partnerDecodeJSON(r, &body); err != nil {
-		partnerWriteError(w, http.StatusBadRequest, "invalid_request", "invalid request body")
-		return
-	}
+func partnerOnboardingDraftInput(body partnerOnboardingCreateRequest) ceremony.PartnerOnboardingDraft {
 	input := ceremony.PartnerOnboardingDraft{
 		PartnerName: body.PartnerName, PartnerSlug: body.PartnerSlug,
 		ERPModuleKey: body.ERPModuleKey, AdminName: body.AdminName,
@@ -147,18 +169,259 @@ func (po *partnerOnboardingHTTP) createDraft(w http.ResponseWriter, r *http.Requ
 			OwnershipEvidenceRef: d.OwnershipEvidenceRef,
 		})
 	}
-	run, err := ceremony.CreatePartnerOnboardingDraft(r.Context(), po.store, strings.TrimSpace(claims.Subject), input, po.now().UTC())
-	if err != nil {
-		status, code, msg := partnerErrorStatus(err)
-		partnerWriteError(w, status, code, msg)
-		return
+	return input
+}
+
+func partnerOnboardingRunJSON(run *ceremony.PartnerOnboardingRun) map[string]any {
+	if run == nil {
+		return map[string]any{}
 	}
-	partnerWriteJSON(w, http.StatusCreated, map[string]any{
+	out := map[string]any{
 		"id": run.ID, "partner_id": run.PartnerID, "status": run.Status,
 		"version": run.Version, "draft": run.Draft, "readiness": run.Readiness,
 		"created_at": run.CreatedAt.UTC().Format(time.RFC3339Nano),
 		"updated_at": run.UpdatedAt.UTC().Format(time.RFC3339Nano),
-	})
+	}
+	if run.WorkflowInstanceID != "" {
+		out["workflow_instance_id"] = run.WorkflowInstanceID
+	}
+	if run.OnboardingJourneyID != "" {
+		out["onboarding_journey_id"] = run.OnboardingJourneyID
+	}
+	if run.ApplicationID != "" {
+		out["application_id"] = run.ApplicationID
+	}
+	if run.SiteID != "" {
+		out["site_id"] = run.SiteID
+	}
+	if run.FailureCode != "" {
+		out["failure_code"] = run.FailureCode
+	}
+	if run.FailureMessage != "" {
+		out["failure_message"] = run.FailureMessage
+	}
+	return out
+}
+
+func partnerPlatformAdminClaims(r *http.Request, w http.ResponseWriter) (*httpx.Claims, bool) {
+	if field := partnerForbiddenAuthorityQuery(r); field != "" {
+		partnerWriteError(w, http.StatusBadRequest, "invalid_request", field+" is not accepted")
+		return nil, false
+	}
+	claims, ok := httpx.ClaimsFromContext(r.Context())
+	if !ok || claims == nil || strings.TrimSpace(claims.Subject) == "" {
+		partnerWriteError(w, http.StatusUnauthorized, "unauthorized", "authenticated user is required")
+		return nil, false
+	}
+	if !claims.PlatformAdmin {
+		partnerWriteError(w, http.StatusForbidden, "forbidden", "platform administrator is required")
+		return nil, false
+	}
+	return claims, true
+}
+
+func partnerServiceClaims(r *http.Request, w http.ResponseWriter) (*httpx.Claims, bool) {
+	if field := partnerForbiddenAuthorityQuery(r); field != "" {
+		partnerWriteError(w, http.StatusBadRequest, "invalid_request", field+" is not accepted")
+		return nil, false
+	}
+	claims, ok := httpx.ClaimsFromContext(r.Context())
+	if !ok || claims == nil || strings.TrimSpace(claims.Subject) == "" {
+		partnerWriteError(w, http.StatusUnauthorized, "unauthorized", "authenticated user is required")
+		return nil, false
+	}
+	if !strings.EqualFold(strings.TrimSpace(claims.ScopeType), "service") ||
+		!httpx.PermissionInList(claims.Permissions, "auth.partner_onboarding.execute") {
+		partnerWriteError(w, http.StatusForbidden, "auth.partner_scope_forbidden", "service identity is not authorized for partner onboarding")
+		return nil, false
+	}
+	return claims, true
+}
+
+func (po *partnerOnboardingHTTP) collection(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		if _, ok := partnerPlatformAdminClaims(r, w); !ok {
+			return
+		}
+		rows, err := po.svc.List(r.Context())
+		if err != nil {
+			status, code, msg := partnerErrorStatus(err)
+			partnerWriteError(w, status, code, msg)
+			return
+		}
+		items := make([]map[string]any, 0, len(rows))
+		for i := range rows {
+			items = append(items, partnerOnboardingRunJSON(&rows[i]))
+		}
+		partnerWriteJSON(w, http.StatusOK, map[string]any{"items": items})
+	case http.MethodPost:
+		if _, ok := partnerPlatformAdminClaims(r, w); !ok {
+			return
+		}
+		var body partnerOnboardingCreateRequest
+		if err := partnerDecodeJSON(r, &body); err != nil {
+			partnerWriteError(w, http.StatusBadRequest, "invalid_request", "invalid request body")
+			return
+		}
+		claims, _ := httpx.ClaimsFromContext(r.Context())
+		run, err := po.svc.CreateDraft(r.Context(), strings.TrimSpace(claims.Subject), partnerOnboardingDraftInput(body))
+		if err != nil {
+			status, code, msg := partnerErrorStatus(err)
+			partnerWriteError(w, status, code, msg)
+			return
+		}
+		partnerWriteJSON(w, http.StatusCreated, partnerOnboardingRunJSON(run))
+	default:
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	}
+}
+
+func (po *partnerOnboardingHTTP) item(w http.ResponseWriter, r *http.Request) {
+	rest := strings.TrimPrefix(r.URL.Path, "/v1/platform/partner-onboardings/")
+	parts := strings.Split(strings.Trim(rest, "/"), "/")
+	if len(parts) == 0 || strings.TrimSpace(parts[0]) == "" {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	id := strings.TrimSpace(parts[0])
+	if len(parts) == 1 {
+		if r.Method == http.MethodGet {
+			if _, ok := partnerPlatformAdminClaims(r, w); !ok {
+				return
+			}
+			run, err := po.svc.Get(r.Context(), id)
+			if err != nil {
+				status, code, msg := partnerErrorStatus(err)
+				partnerWriteError(w, status, code, msg)
+				return
+			}
+			partnerWriteJSON(w, http.StatusOK, partnerOnboardingRunJSON(run))
+			return
+		}
+		if r.Method == http.MethodPatch {
+			claims, ok := partnerPlatformAdminClaims(r, w)
+			if !ok {
+				return
+			}
+			var body partnerOnboardingUpdateRequest
+			if err := partnerDecodeJSON(r, &body); err != nil {
+				partnerWriteError(w, http.StatusBadRequest, "invalid_request", "invalid request body")
+				return
+			}
+			run, err := po.svc.Update(r.Context(), id, strings.TrimSpace(claims.Subject), ceremony.PartnerOnboardingUpdateRequest{
+				ExpectedVersion: body.ExpectedVersion,
+				Draft:           partnerOnboardingDraftInput(body.partnerOnboardingCreateRequest),
+			})
+			if err != nil {
+				status, code, msg := partnerErrorStatus(err)
+				partnerWriteError(w, status, code, msg)
+				return
+			}
+			partnerWriteJSON(w, http.StatusOK, partnerOnboardingRunJSON(run))
+			return
+		}
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	if len(parts) != 2 {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	action := strings.TrimSpace(parts[1])
+	switch action {
+	case "submit", "retry", "cancel":
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		claims, ok := partnerPlatformAdminClaims(r, w)
+		if !ok {
+			return
+		}
+		var body partnerOnboardingCommandRequest
+		if err := partnerDecodeJSON(r, &body); err != nil {
+			partnerWriteError(w, http.StatusBadRequest, "invalid_request", "invalid request body")
+			return
+		}
+		req := ceremony.PartnerOnboardingCommandRequest{ExpectedVersion: body.ExpectedVersion, Reason: body.Reason}
+		var run *ceremony.PartnerOnboardingRun
+		var err error
+		actor := strings.TrimSpace(claims.Subject)
+		switch action {
+		case "submit":
+			run, err = po.svc.Submit(r.Context(), id, actor, req)
+		case "retry":
+			run, err = po.svc.Retry(r.Context(), id, actor, req)
+		case "cancel":
+			run, err = po.svc.Cancel(r.Context(), id, actor, req)
+		}
+		if err != nil {
+			status, code, msg := partnerErrorStatus(err)
+			partnerWriteError(w, status, code, msg)
+			return
+		}
+		partnerWriteJSON(w, http.StatusOK, partnerOnboardingRunJSON(run))
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+func (po *partnerOnboardingHTTP) internalItem(w http.ResponseWriter, r *http.Request) {
+	rest := strings.TrimPrefix(r.URL.Path, "/v1/internal/partner-onboardings/")
+	parts := strings.Split(strings.Trim(rest, "/"), "/")
+	if len(parts) != 2 || strings.TrimSpace(parts[0]) == "" {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	id := strings.TrimSpace(parts[0])
+	action := strings.TrimSpace(parts[1])
+	claims, ok := partnerServiceClaims(r, w)
+	if !ok {
+		return
+	}
+	actor := strings.TrimSpace(claims.Subject)
+	switch action {
+	case "readiness":
+		var body partnerOnboardingReadinessRequest
+		if err := partnerDecodeJSON(r, &body); err != nil {
+			partnerWriteError(w, http.StatusBadRequest, "invalid_request", "invalid request body")
+			return
+		}
+		run, err := po.svc.RecordReadiness(r.Context(), id, actor, strings.TrimSpace(claims.CallerModule), ceremony.PartnerOnboardingReadinessRequest{
+			ExpectedVersion: body.ExpectedVersion, Gate: body.Gate, Ready: body.Ready, Receipt: body.Receipt,
+		})
+		if err != nil {
+			status, code, msg := partnerErrorStatus(err)
+			partnerWriteError(w, status, code, msg)
+			return
+		}
+		partnerWriteJSON(w, http.StatusOK, partnerOnboardingRunJSON(run))
+	case "control-plane":
+		var body partnerOnboardingControlPlaneRequest
+		if err := partnerDecodeJSON(r, &body); err != nil {
+			partnerWriteError(w, http.StatusBadRequest, "invalid_request", "invalid request body")
+			return
+		}
+		receipt, err := po.svc.ProvisionControlPlane(r.Context(), id, actor, r.Header.Get("Idempotency-Key"), body.ExpectedVersion)
+		if err != nil {
+			status, code, msg := partnerErrorStatus(err)
+			partnerWriteError(w, status, code, msg)
+			return
+		}
+		partnerWriteJSON(w, http.StatusCreated, map[string]any{
+			"onboarding_ref": receipt.OnboardingRef, "onboarding_digest": receipt.OnboardingDigest,
+			"application_id": receipt.ApplicationID, "app_id": receipt.ApplicationID,
+			"oauth_client_id": receipt.OAuthClientID, "erp_hostname": receipt.ERPHostname,
+			"admin_hostname": receipt.AdminHostname, "status": receipt.Status,
+		})
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
 }
 
 func (pc *partnerContinuityHTTP) apply(w http.ResponseWriter, r *http.Request) {

@@ -47,6 +47,15 @@ type configSummary struct {
 	Partner                  partnerSummary
 	Workers                  workerSummary
 	Notifier                 notifierSummary
+	RateLimit                rateLimitSummary
+}
+
+type rateLimitSummary struct {
+	Enabled                bool
+	MaxEntries             int
+	EntryTTL               string
+	TrustedProxies         int
+	TrustedClientIPHeaders int
 }
 
 type authSummary struct {
@@ -195,6 +204,20 @@ func validateConfigInternal(file map[string]string, lookup func(string) (string,
 	}
 	validateWebAuthnAndCORS(&report, authCfg)
 
+	// Public auth HTTP rate limiting (env-over-file, fail closed on malformed
+	// bounds, short entry TTL, or invalid trusted proxy/header settings).
+	if rateCfg, rateErr := mod_auth.PublicAuthRateLimitConfigFromLookup(file, lookup); rateErr != nil {
+		report.addError("auth_rate_limit_config_invalid", rateErr.Error())
+	} else {
+		report.Summary.RateLimit = rateLimitSummary{
+			Enabled:                rateCfg.Enabled,
+			MaxEntries:             rateCfg.MaxEntries,
+			EntryTTL:               rateCfg.EntryTTL.String(),
+			TrustedProxies:         len(rateCfg.TrustedProxyCIDRs),
+			TrustedClientIPHeaders: len(rateCfg.TrustedClientIPHeaders),
+		}
+	}
+
 	bootstrapEmail := checkSetting(file, lookup, "IROVEE_BOOTSTRAP_ADMIN_EMAIL", "admin_email")
 	bootstrapPassword := checkSetting(file, lookup, "IROVEE_BOOTSTRAP_ADMIN_PASSWORD", "admin_password")
 	bootstrapPepper := checkSetting(file, lookup, "IROVEE_BOOTSTRAP_PEPPER", "auth_pepper")
@@ -337,6 +360,12 @@ func writeConfigReport(out io.Writer, r configReport) {
 	fmt.Fprintf(out, "    base_url_configured: %t\n", s.Notifier.BaseURLConfigured)
 	fmt.Fprintf(out, "    service_token_configured: %t\n", s.Notifier.ServiceTokenConfigured)
 	fmt.Fprintf(out, "    reset_url_configured: %t\n", s.Notifier.ResetURLConfigured)
+	fmt.Fprintln(out, "  rate_limit:")
+	fmt.Fprintf(out, "    enabled: %t\n", s.RateLimit.Enabled)
+	fmt.Fprintf(out, "    max_entries: %d\n", s.RateLimit.MaxEntries)
+	fmt.Fprintf(out, "    entry_ttl: %s\n", s.RateLimit.EntryTTL)
+	fmt.Fprintf(out, "    trusted_proxies: %d\n", s.RateLimit.TrustedProxies)
+	fmt.Fprintf(out, "    trusted_client_ip_headers: %d\n", s.RateLimit.TrustedClientIPHeaders)
 	if len(r.Warnings) > 0 {
 		fmt.Fprintln(out, "warnings:")
 		for _, issue := range r.Warnings {

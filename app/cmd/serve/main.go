@@ -112,6 +112,9 @@ func readDDL(dir string) (string, error) {
 
 func main() {
 	log.SetFlags(0)
+	if configCheckRequested(os.Args[1:], os.LookupEnv) {
+		os.Exit(runConfigCheckProcess(os.Args[1:], os.Stdout))
+	}
 	file, err := iconfig.Load(iconfig.Path())
 	if err != nil {
 		log.Fatalf("serve: %v", err)

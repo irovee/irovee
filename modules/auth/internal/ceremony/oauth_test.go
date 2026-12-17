@@ -1129,3 +1129,98 @@ func TestOAuthCSRFLifecycle(t *testing.T) {
 		t.Fatalf("missing tenant err = %v", err)
 	}
 }
+
+func TestOAuthConfiguredTTLs(t *testing.T) {
+	pool, st := oauthTestPool(t)
+	ctx := context.Background()
+	seedOAuthBase(t, ctx, pool)
+	clientID := seedOAuthClient(t, ctx, pool, oAuthApp, oauthClientOpts{
+		Secret: "ttl-client-secret", Redirects: "https://app.example.com/callback",
+		RequirePKCE: true, Confidential: true, AllowRefresh: true,
+	})
+	// Clear the client override (and its >0 check on this isolated DB) so
+	// the ceremony AuthCodeTTL fallback applies.
+	if _, err := pool.Exec(ctx, `DO $$ DECLARE c record; BEGIN
+		FOR c IN SELECT conname FROM pg_constraint
+			WHERE conrelid = 'auth.clients'::regclass
+			AND pg_get_constraintdef(oid) LIKE '%authorization_code_lifetime_seconds > 0%' LOOP
+			EXECUTE format('ALTER TABLE auth.clients DROP CONSTRAINT %I', c.conname);
+		END LOOP;
+	END $$;`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE auth.clients SET authorization_code_lifetime_seconds = 0 WHERE id = $1::uuid`, clientID); err != nil {
+		t.Fatal(err)
+	}
+	cfg := oauthTestCfg()
+	cfg.AuthCodeTTL = 9 * time.Minute
+	cfg.DeviceTTL = 12 * time.Minute
+	cfg.DeviceInterval = 7 * time.Second
+	cfg.CSRFTTL = 20 * time.Minute
+	now := time.Now().UTC().Truncate(time.Second)
+
+	tx, _ := pool.Begin(ctx)
+	authRes, err := ceremony.Authorize(ctx, st, tx, cfg, ceremony.AuthorizeParams{
+		ResponseType: "code", ClientID: clientID,
+		RedirectURI: "https://app.example.com/callback",
+		Scope:       "openid email", Audience: "api", State: "ttl-state", Nonce: "ttl-nonce",
+		CodeChallenge:       pkceChallenge("ttl-verifier-1234567890abcdefghijklmnopqrstuvwxyz"),
+		CodeChallengeMethod: "S256", AccountID: oAuthAcct,
+	}, now)
+	if err != nil {
+		tx.Rollback(ctx)
+		t.Fatalf("authorize with configured ttl: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var codeExpires time.Time
+	if err := pool.QueryRow(ctx, `SELECT expires_at FROM auth.authorization_codes WHERE code_hash = $1`,
+		ceremony.HashOAuthToken(authRes.Code)).Scan(&codeExpires); err != nil {
+		t.Fatal(err)
+	}
+	if !codeExpires.Equal(now.Add(9 * time.Minute)) {
+		t.Fatalf("auth code expires_at = %s, want %s", codeExpires, now.Add(9*time.Minute))
+	}
+
+	tx, _ = pool.Begin(ctx)
+	devRes, err := ceremony.StartDeviceAuthorization(ctx, st, tx, cfg, ceremony.DeviceCodeParams{
+		ClientID: clientID, ClientSecret: "ttl-client-secret",
+		Scope: "openid", Audience: "api", Issuer: "https://auth.example.com",
+	}, now)
+	if err != nil {
+		tx.Rollback(ctx)
+		t.Fatalf("device start with configured ttl: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if devRes.ExpiresIn != 720 || devRes.Interval != 7 {
+		t.Fatalf("device ttl/interval = %d/%d, want 720/7", devRes.ExpiresIn, devRes.Interval)
+	}
+
+	tx, _ = pool.Begin(ctx)
+	csrfRes, err := ceremony.IssueCSRFToken(ctx, st, tx, cfg, ceremony.CSRFParams{TenantID: oAuthApp}, now)
+	if err != nil {
+		tx.Rollback(ctx)
+		t.Fatalf("csrf with configured ttl: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !csrfRes.ExpiresAt.Equal(now.Add(20 * time.Minute)) {
+		t.Fatalf("csrf expires_at = %s, want %s", csrfRes.ExpiresAt, now.Add(20*time.Minute))
+	}
+
+	// Explicit per-call params still win over config defaults.
+	tx, _ = pool.Begin(ctx)
+	overrideCSRF, err := ceremony.IssueCSRFToken(ctx, st, tx, cfg, ceremony.CSRFParams{TenantID: oAuthApp, TTL: 3 * time.Minute}, now)
+	if err != nil {
+		tx.Rollback(ctx)
+		t.Fatalf("csrf param ttl: %v", err)
+	}
+	tx.Rollback(ctx)
+	if !overrideCSRF.ExpiresAt.Equal(now.Add(3 * time.Minute)) {
+		t.Fatalf("csrf param ttl expires_at = %s, want %s", overrideCSRF.ExpiresAt, now.Add(3*time.Minute))
+	}
+}

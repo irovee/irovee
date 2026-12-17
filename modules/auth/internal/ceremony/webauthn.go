@@ -68,7 +68,7 @@ func webauthnNormalizeConfig(cfg WebAuthnConfig) (WebAuthnConfig, error) {
 	cfg.RPID = strings.TrimSpace(cfg.RPID)
 	cfg.RPDisplayName = strings.TrimSpace(cfg.RPDisplayName)
 	if cfg.RPID == "" {
-		return cfg, errors.New("ceremony: webauthn RPID is required")
+		return cfg, fmt.Errorf("%w: webauthn RPID is required", ErrMisconfigured)
 	}
 	if cfg.RPDisplayName == "" {
 		cfg.RPDisplayName = cfg.RPID
@@ -88,19 +88,19 @@ func webauthnNormalizeConfig(cfg WebAuthnConfig) (WebAuthnConfig, error) {
 		}
 		u, err := url.Parse(origin)
 		if err != nil || u.Scheme == "" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-			return cfg, fmt.Errorf("ceremony: invalid webauthn origin %q", origin)
+			return cfg, fmt.Errorf("%w: invalid webauthn origin %q", ErrMisconfigured, origin)
 		}
 		if u.Scheme != "https" && u.Scheme != "http" {
-			return cfg, fmt.Errorf("ceremony: invalid webauthn origin scheme %q", origin)
+			return cfg, fmt.Errorf("%w: invalid webauthn origin scheme %q", ErrMisconfigured, origin)
 		}
 		if u.Path != "" && u.Path != "/" {
-			return cfg, fmt.Errorf("ceremony: webauthn origin must not have a path %q", origin)
+			return cfg, fmt.Errorf("%w: webauthn origin must not have a path %q", ErrMisconfigured, origin)
 		}
 		seen[origin] = true
 		origins = append(origins, origin)
 	}
 	if len(origins) == 0 {
-		return cfg, errors.New("ceremony: at least one exact webauthn origin is required")
+		return cfg, fmt.Errorf("%w: at least one exact webauthn origin is required", ErrMisconfigured)
 	}
 	cfg.RPOrigins = origins
 	return cfg, nil

@@ -614,6 +614,13 @@ func writeOAuthJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func writeOAuthError(w http.ResponseWriter, err error) {
+	if errors.Is(err, ceremony.ErrMisconfigured) {
+		writeOAuthJSON(w, http.StatusInternalServerError, map[string]any{
+			"error":             "server_error",
+			"error_description": "auth configuration error: token secret is not configured",
+		})
+		return
+	}
 	code := ceremony.OAuthErrorCode(err)
 	description := ""
 	if code == "" {

@@ -49,6 +49,7 @@ type DeviceCodeResult struct {
 
 // StartDeviceAuthorization creates a pending device code for a client.
 func StartDeviceAuthorization(ctx context.Context, st *store.Store, tx pgx.Tx, cfg Config, params DeviceCodeParams, now time.Time) (DeviceCodeResult, error) {
+	cfg = cfg.withDefaults()
 	if err := GuardOAuthTx(tx); err != nil {
 		return DeviceCodeResult{}, oauthErr("server_error", err.Error())
 	}
@@ -102,9 +103,15 @@ func StartDeviceAuthorization(ctx context.Context, st *store.Store, tx pgx.Tx, c
 	}
 	ttl := params.TTL
 	if ttl <= 0 {
+		ttl = cfg.DeviceTTL
+	}
+	if ttl <= 0 {
 		ttl = defaultDeviceTTL
 	}
 	interval := params.Interval
+	if interval <= 0 {
+		interval = cfg.DeviceInterval
+	}
 	if interval <= 0 {
 		interval = defaultDeviceInterval
 	}

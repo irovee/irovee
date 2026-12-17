@@ -47,6 +47,7 @@ type CSRFResult struct {
 
 // IssueCSRFToken mints a one-time CSRF token/context pair.
 func IssueCSRFToken(ctx context.Context, st *store.Store, tx pgx.Tx, cfg Config, params CSRFParams, now time.Time) (CSRFResult, error) {
+	cfg = cfg.withDefaults()
 	if err := GuardOAuthTx(tx); err != nil {
 		return CSRFResult{}, oauthErr("server_error", err.Error())
 	}
@@ -74,6 +75,9 @@ func IssueCSRFToken(ctx context.Context, st *store.Store, tx pgx.Tx, cfg Config,
 		return CSRFResult{}, ErrMisconfigured
 	}
 	ttl := params.TTL
+	if ttl <= 0 {
+		ttl = cfg.CSRFTTL
+	}
 	if ttl <= 0 || ttl > maxCSRFTTL {
 		ttl = defaultCSRFTTL
 	}

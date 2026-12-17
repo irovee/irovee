@@ -18,6 +18,8 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -25,6 +27,110 @@ import (
 	iconfig "github.com/irovee/irovee/app/config"
 	"github.com/irovee/irovee/modules/auth/internal/ceremony"
 )
+
+// RuntimeAuthConfig is the resolved ceremony/WebAuthn configuration for
+// the auth module's wave-2/3 HTTP routes.
+type RuntimeAuthConfig struct {
+	Ceremony ceremony.Config
+	WebAuthn ceremony.WebAuthnConfig
+	Issuer   string
+}
+
+// LoadRuntimeAuthConfig resolves auth runtime configuration env-over-file
+// through irovee/app/config (see package note). Missing secrets or
+// relying-party settings are not boot errors: the routes still mount and
+// the dependent handlers fail closed with explicit configuration errors.
+// Malformed configured values (bad duration/integer) fail closed at load.
+func LoadRuntimeAuthConfig() (RuntimeAuthConfig, error) {
+	file, err := iconfig.Load(iconfig.Path())
+	if err != nil {
+		return RuntimeAuthConfig{}, fmt.Errorf("auth config: %w", err)
+	}
+	return RuntimeAuthConfigFrom(file)
+}
+
+// RuntimeAuthConfigFrom resolves auth runtime configuration from a parsed
+// config file; explicitly set environment variables still win.
+func RuntimeAuthConfigFrom(file map[string]string) (RuntimeAuthConfig, error) {
+	pepper := iconfig.Str(file, "IROVEE_AUTH_PEPPER", "auth_pepper", "")
+	if pepper == "" {
+		pepper = iconfig.Str(file, "IROVEE_BOOTSTRAP_PEPPER", "auth_pepper", "")
+	}
+	tokenSecret := iconfig.Str(file, "IROVEE_AUTH_TOKEN_SECRET", "auth_token_secret", "")
+	authCodeTTL, err := durationSetting("auth_code_ttl", iconfig.Str(file, "IROVEE_AUTH_CODE_TTL", "auth_code_ttl", ""))
+	if err != nil {
+		return RuntimeAuthConfig{}, err
+	}
+	deviceTTL, err := durationSetting("device_code_ttl", iconfig.Str(file, "IROVEE_DEVICE_CODE_TTL", "device_code_ttl", ""))
+	if err != nil {
+		return RuntimeAuthConfig{}, err
+	}
+	deviceInterval, err := durationSetting("device_poll_interval", iconfig.Str(file, "IROVEE_DEVICE_POLL_INTERVAL", "device_poll_interval", ""))
+	if err != nil {
+		return RuntimeAuthConfig{}, err
+	}
+	csrfTTL, err := durationSetting("csrf_ttl", iconfig.Str(file, "IROVEE_CSRF_TTL", "csrf_ttl", ""))
+	if err != nil {
+		return RuntimeAuthConfig{}, err
+	}
+	webauthnTTL, err := durationSetting("webauthn_challenge_ttl", iconfig.Str(file, "IROVEE_WEBAUTHN_CHALLENGE_TTL", "webauthn_challenge_ttl", ""))
+	if err != nil {
+		return RuntimeAuthConfig{}, err
+	}
+	webauthnTimeoutMs, err := intSetting("webauthn_timeout_ms", iconfig.Str(file, "IROVEE_WEBAUTHN_TIMEOUT_MS", "webauthn_timeout_ms", ""))
+	if err != nil {
+		return RuntimeAuthConfig{}, err
+	}
+	originsRaw := iconfig.Str(file, "IROVEE_WEBAUTHN_ORIGINS", "webauthn_origins", "")
+	origins := make([]string, 0, 1)
+	for _, raw := range strings.Split(originsRaw, ",") {
+		if origin := strings.TrimSpace(raw); origin != "" {
+			origins = append(origins, origin)
+		}
+	}
+	return RuntimeAuthConfig{
+		Ceremony: ceremony.Config{
+			PasswordPepper: pepper,
+			TokenSecret:    tokenSecret,
+			AuthCodeTTL:    authCodeTTL,
+			DeviceTTL:      deviceTTL,
+			DeviceInterval: deviceInterval,
+			CSRFTTL:        csrfTTL,
+		},
+		WebAuthn: ceremony.WebAuthnConfig{
+			RPID:          iconfig.Str(file, "IROVEE_WEBAUTHN_RP_ID", "webauthn_rp_id", ""),
+			RPDisplayName: iconfig.Str(file, "IROVEE_WEBAUTHN_RP_NAME", "webauthn_rp_name", ""),
+			RPOrigins:     origins,
+			TTL:           webauthnTTL,
+			TimeoutMs:     webauthnTimeoutMs,
+		},
+		Issuer: strings.TrimRight(strings.TrimSpace(iconfig.Str(file, "IROVEE_AUTH_ISSUER", "auth_issuer", "")), "/"),
+	}, nil
+}
+
+func durationSetting(key, raw string) (time.Duration, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d < 0 {
+		return 0, fmt.Errorf("auth config: %s must be a non-negative duration (got %q)", key, raw)
+	}
+	return d, nil
+}
+
+func intSetting(key, raw string) (int, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("auth config: %s must be a non-negative integer (got %q)", key, raw)
+	}
+	return n, nil
+}
 
 // MaybeBootstrapAdmin provisions the genesis admin iff the bootstrap
 // trio is fully set. Values resolve environment-over-file (see

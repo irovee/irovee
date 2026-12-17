@@ -27,8 +27,15 @@ func New(ctx context.Context, pool *pgxpool.Pool, ddl string) (*Module, error) {
 	if _, err := pool.Exec(ctx, ddl); err != nil {
 		return nil, err
 	}
+	runtimeCfg, err := LoadRuntimeAuthConfig()
+	if err != nil {
+		return nil, err
+	}
 	s := store.New(pool)
-	return &Module{store: s, api: api.New(s)}, nil
+	return &Module{
+		store: s,
+		api:   api.NewWithConfig(s, runtimeCfg.Ceremony, runtimeCfg.WebAuthn, runtimeCfg.Issuer),
+	}, nil
 }
 
 // HarnessModule adapts to the harness registry.

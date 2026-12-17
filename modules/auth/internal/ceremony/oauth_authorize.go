@@ -65,6 +65,7 @@ const defaultAuthorizationCodeTTL = 5 * time.Minute
 // Authorize validates an authorization request and stores a one-time
 // authorization code inside tx.
 func Authorize(ctx context.Context, st *store.Store, tx pgx.Tx, cfg Config, params AuthorizeParams, now time.Time) (AuthorizeResult, error) {
+	cfg = cfg.withDefaults()
 	if err := GuardOAuthTx(tx); err != nil {
 		return AuthorizeResult{}, oauthErr("server_error", err.Error())
 	}
@@ -187,7 +188,7 @@ func Authorize(ctx context.Context, st *store.Store, tx pgx.Tx, cfg Config, para
 	if err != nil {
 		return AuthorizeResult{}, oauthErr("server_error", "generate authorization code id")
 	}
-	ttl := defaultAuthorizationCodeTTL
+	ttl := cfg.AuthCodeTTL
 	if clientRec.AuthorizationCodeLifetimeSeconds > 0 {
 		ttl = time.Duration(clientRec.AuthorizationCodeLifetimeSeconds) * time.Second
 	}

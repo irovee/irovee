@@ -7,18 +7,42 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/irovee/irovee/modules/auth/internal/ceremony"
 	"github.com/irovee/irovee/modules/auth/store"
 )
 
-// Handler serves the pilot read endpoints.
+// Handler serves the pilot read endpoints plus the wave-2/3 auth
+// surfaces (JWKS, OAuth/OIDC, MFA, WebAuthn, hosted login).
 type Handler struct {
-	store *store.Store
+	store       *store.Store
+	ceremonyCfg ceremony.Config
+	webAuthnCfg ceremony.WebAuthnConfig
+	issuer      string
 }
 
-// New returns the module HTTP handler.
-func New(s *store.Store) *Handler { return &Handler{store: s} }
+// New returns the module HTTP handler with zero ceremony/WebAuthn config:
+// every route is mounted, and secret-dependent handlers fail closed until
+// NewWithConfig supplies runtime configuration.
+func New(s *store.Store) *Handler {
+	return NewWithConfig(s, ceremony.Config{}, ceremony.WebAuthnConfig{})
+}
+
+// NewWithConfig returns the module HTTP handler with resolved runtime
+// ceremony and WebAuthn configuration. Routes always mount the full
+// wave-2/3 surface; missing secrets or relying-party settings stay
+// fail-closed in the handlers that depend on them.
+func NewWithConfig(s *store.Store, cfg ceremony.Config, webAuthn ceremony.WebAuthnConfig, issuer ...string) *Handler {
+	h := &Handler{store: s, ceremonyCfg: cfg, webAuthnCfg: webAuthn}
+	if len(issuer) > 0 {
+		h.issuer = issuer[0]
+	}
+	return h
+}
 
 // Routes returns the /v1/... sub-router mounted by the harness.
+// Wave-2/3 mounts below are the minimal wiring added to the generated
+// list routes; handlers live in jwks.go, oauth.go, mfa_handlers.go,
+// webauthn_handlers.go, and hostedlogin.go.
 func (h *Handler) Routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/v1/swagger/doc.json", h.SwaggerHandler())
@@ -138,6 +162,14 @@ func (h *Handler) Routes() http.Handler {
 	mux.HandleFunc("/v1/tenant-regional-settings", h.listTenantRegionalSettings)
 	mux.HandleFunc("/v1/tenant-user-invites", h.listTenantUserInvites)
 	mux.HandleFunc("/v1/verification-codes", h.listVerificationCodes)
+
+	// Wave-2/3 auth surface (hand-written mounts; emergency hosted-login
+	// policy stays disabled by default via zero HostedLoginHTTPOptions).
+	h.MountWave2(mux)
+	h.MountOAuth(mux, h.ceremonyCfg, h.issuer)
+	h.MountMFA(mux, MFAHandlerConfig{Ceremony: h.ceremonyCfg})
+	h.MountWebAuthn(mux, WebAuthnHandlerConfig{Ceremony: h.ceremonyCfg, WebAuthn: h.webAuthnCfg})
+	h.MountHostedLogin(mux, HostedLoginHTTPOptions{Ceremony: h.ceremonyCfg})
 	return mux
 }
 

@@ -54,6 +54,15 @@ type Config struct {
 	LockDuration time.Duration
 	// CodeAttempts caps verification-code guesses. Default 5.
 	CodeAttempts int
+	// AuthCodeTTL bounds OAuth authorization codes when a client has no
+	// explicit AuthorizationCodeLifetimeSeconds override. Default 5 minutes.
+	AuthCodeTTL time.Duration
+	// DeviceTTL bounds OAuth device authorization codes. Default 10 minutes.
+	DeviceTTL time.Duration
+	// DeviceInterval is the OAuth device polling interval. Default 5 seconds.
+	DeviceInterval time.Duration
+	// CSRFTTL bounds authorize-UI CSRF tokens (capped at 1 hour). Default 30 minutes.
+	CSRFTTL time.Duration
 	// Env selects issuance prefixes: only live/prod/production mint
 	// pk_live_/cs_live_ values; everything else (including empty)
 	// mints test prefixes. Fail-safe default, never live by default.
@@ -87,6 +96,18 @@ func (c Config) withDefaults() Config {
 	}
 	if c.CodeAttempts <= 0 {
 		c.CodeAttempts = 5
+	}
+	if c.AuthCodeTTL <= 0 {
+		c.AuthCodeTTL = defaultAuthorizationCodeTTL
+	}
+	if c.DeviceTTL <= 0 {
+		c.DeviceTTL = defaultDeviceTTL
+	}
+	if c.DeviceInterval <= 0 {
+		c.DeviceInterval = defaultDeviceInterval
+	}
+	if c.CSRFTTL <= 0 {
+		c.CSRFTTL = defaultCSRFTTL
 	}
 	return c
 }

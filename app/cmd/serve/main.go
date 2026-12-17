@@ -126,15 +126,27 @@ func main() {
 	// Public auth rate limiting resolves fail-closed before any server
 	// wiring: malformed bounds, short entry TTL, or invalid trusted proxy /
 	// header settings abort boot. Explicit disabled yields a no-op middleware.
-	rateLimitMW, rateLimitCfg, err := resolveServePublicAuthRateLimitMiddleware(file)
+	rateLimitRuntime, err := resolveServePublicAuthRateLimitRuntimeWithLookup(file, os.LookupEnv)
 	if err != nil {
 		log.Fatalf("serve: %v", err)
 	}
+	rateLimitCfg := rateLimitRuntime.Config
 	if rateLimitCfg.Enabled {
 		log.Printf("serve: public auth rate limit enabled (max_entries=%d entry_ttl=%s trusted_proxies=%d trusted_headers=%d)",
 			rateLimitCfg.MaxEntries, rateLimitCfg.EntryTTL, len(rateLimitCfg.TrustedProxyCIDRs), len(rateLimitCfg.TrustedClientIPHeaders))
 	} else {
 		log.Print("serve: public auth rate limit disabled by config")
+	}
+	// Opt-in status metrics endpoint: disabled by default, requires a token.
+	// Intermediate enabled-without-token or malformed values fail boot closed.
+	statusMetricsCfg, err := resolveStatusMetricsConfig(file, os.LookupEnv)
+	if err != nil {
+		log.Fatalf("serve: %v", err)
+	}
+	if statusMetricsCfg.Enabled {
+		log.Printf("serve: status metrics endpoint enabled at %s (token auth required)", statusMetricsPath)
+	} else {
+		log.Print("serve: status metrics endpoint disabled (set IROVEE_STATUS_METRICS_TOKEN to enable)")
 	}
 	mode := os.Getenv("IROVEE_RELAY_MODE")
 	if mode == "" {
@@ -284,7 +296,11 @@ func main() {
 		log.Fatalf("serve: %v", err)
 	}
 
-	srv := &http.Server{Addr: addr, Handler: buildServeServerHandler(statusWrapped(h), rateLimitMW), ReadHeaderTimeout: 5 * time.Second}
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           buildServeServerHandlerWithStatusMetrics(statusWrapped(h), rateLimitRuntime.Middleware, rateLimitRuntime.Metrics, statusMetricsCfg),
+		ReadHeaderTimeout: 5 * time.Second,
+	}
 	go func() {
 		fmt.Printf("serve: listening on %s (42 OSS modules)\n", addr)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {

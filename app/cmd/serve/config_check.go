@@ -48,6 +48,7 @@ type configSummary struct {
 	Workers                  workerSummary
 	Notifier                 notifierSummary
 	RateLimit                rateLimitSummary
+	StatusMetrics            statusMetricsSummary
 }
 
 type rateLimitSummary struct {
@@ -218,6 +219,17 @@ func validateConfigInternal(file map[string]string, lookup func(string) (string,
 		}
 	}
 
+	// Opt-in status metrics endpoint (env-over-file, fail closed when enabled
+	// without a token or when keys are malformed). Never reports the token.
+	if statusCfg, statusErr := resolveStatusMetricsConfig(file, lookup); statusErr != nil {
+		report.addError("status_metrics_config_invalid", statusErr.Error())
+	} else {
+		report.Summary.StatusMetrics = statusMetricsSummary{
+			Enabled:         statusCfg.Enabled,
+			TokenConfigured: statusCfg.Token != "",
+		}
+	}
+
 	bootstrapEmail := checkSetting(file, lookup, "IROVEE_BOOTSTRAP_ADMIN_EMAIL", "admin_email")
 	bootstrapPassword := checkSetting(file, lookup, "IROVEE_BOOTSTRAP_ADMIN_PASSWORD", "admin_password")
 	bootstrapPepper := checkSetting(file, lookup, "IROVEE_BOOTSTRAP_PEPPER", "auth_pepper")
@@ -366,6 +378,9 @@ func writeConfigReport(out io.Writer, r configReport) {
 	fmt.Fprintf(out, "    entry_ttl: %s\n", s.RateLimit.EntryTTL)
 	fmt.Fprintf(out, "    trusted_proxies: %d\n", s.RateLimit.TrustedProxies)
 	fmt.Fprintf(out, "    trusted_client_ip_headers: %d\n", s.RateLimit.TrustedClientIPHeaders)
+	fmt.Fprintln(out, "  status_metrics:")
+	fmt.Fprintf(out, "    enabled: %t\n", s.StatusMetrics.Enabled)
+	fmt.Fprintf(out, "    token_configured: %t\n", s.StatusMetrics.TokenConfigured)
 	if len(r.Warnings) > 0 {
 		fmt.Fprintln(out, "warnings:")
 		for _, issue := range r.Warnings {

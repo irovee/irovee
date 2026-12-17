@@ -249,37 +249,67 @@ func noopRateLimitMiddleware() func(http.Handler) http.Handler {
 	}
 }
 
-func buildPublicRateLimiter(cfg PublicAuthRateLimitConfig) (*security.RateLimit, error) {
+// PublicRateLimitMetrics is the concurrency-safe in-memory counter set owned by
+// the public auth rate-limit runtime. It contains only route policy keys and
+// counters — never client IPs, emails, tokens, or raw request paths.
+type PublicRateLimitMetrics = security.Metrics
+
+// PublicRateLimitRouteCounters holds rate-limit counters for one route key.
+type PublicRateLimitRouteCounters = security.RouteCounters
+
+// PublicRateLimitMetricsSnapshot is an immutable copy of PublicRateLimitMetrics.
+type PublicRateLimitMetricsSnapshot = security.MetricsSnapshot
+
+func buildPublicRateLimiter(cfg PublicAuthRateLimitConfig) (*security.RateLimit, *security.Metrics, error) {
 	extractor, err := security.NewIPExtractor(security.IPExtractorConfig{
 		TrustedProxies: append([]string(nil), cfg.TrustedProxyCIDRs...),
 		TrustedHeaders: append([]string(nil), cfg.TrustedClientIPHeaders...),
 	})
 	if err != nil {
-		return nil, fmt.Errorf("auth rate limit config: trusted proxy/client IP settings: %w", err)
+		return nil, nil, fmt.Errorf("auth rate limit config: trusted proxy/client IP settings: %w", err)
 	}
 	limiter, err := security.NewLimiter(security.LimiterConfig{
 		MaxEntries: cfg.MaxEntries,
 		EntryTTL:   cfg.EntryTTL,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("auth rate limit config: %w", err)
+		return nil, nil, fmt.Errorf("auth rate limit config: %w", err)
 	}
 	rules := publicAuthRateLimitRules()
 	maxWindow := maxWindowForRules(rules)
 	if maxWindow > 0 && cfg.EntryTTL < maxWindow {
-		return nil, fmt.Errorf("auth rate limit config: %s must be >= largest public auth route policy window %s (got %s)",
+		return nil, nil, fmt.Errorf("auth rate limit config: %s must be >= largest public auth route policy window %s (got %s)",
 			EnvAuthRateLimitEntryTTL, maxWindow, cfg.EntryTTL)
 	}
+	metrics := security.NewMetrics()
 	rl, err := security.NewRateLimit(security.RateLimitConfig{
 		Limiter:     limiter,
 		Rules:       rules,
 		IPExtractor: extractor,
-		Metrics:     security.NewMetrics(),
+		Metrics:     metrics,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("auth rate limit config: %w", err)
+		return nil, nil, fmt.Errorf("auth rate limit config: %w", err)
 	}
-	return rl, nil
+	return rl, metrics, nil
+}
+
+// NewPublicRateLimitMiddlewareWithMetrics constructs the standard net/http
+// middleware and returns the shared in-memory rate-limit metrics recorder used
+// by the middleware. A disabled config returns a no-op middleware together with
+// a fresh non-nil metrics recorder whose snapshot is empty (zeros), so serving
+// binaries can always expose a stable combined snapshot without nil checks.
+// Invalid configuration fails closed with an error; construction performs no
+// network or database I/O and errors never contain secrets.
+func NewPublicRateLimitMiddlewareWithMetrics(cfg PublicAuthRateLimitConfig) (func(http.Handler) http.Handler, *security.Metrics, error) {
+	if !cfg.Enabled {
+		return noopRateLimitMiddleware(), security.NewMetrics(), nil
+	}
+	rl, metrics, err := buildPublicRateLimiter(cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	return rl.Middleware(), metrics, nil
 }
 
 // NewPublicRateLimitMiddleware constructs the standard net/http middleware for
@@ -289,14 +319,11 @@ func buildPublicRateLimiter(cfg PublicAuthRateLimitConfig) (*security.RateLimit,
 // proxies) fails closed with an error. Construction performs no network or
 // database I/O and errors never contain secrets.
 func NewPublicRateLimitMiddleware(cfg PublicAuthRateLimitConfig) (func(http.Handler) http.Handler, error) {
-	if !cfg.Enabled {
-		return noopRateLimitMiddleware(), nil
-	}
-	rl, err := buildPublicRateLimiter(cfg)
+	mw, _, err := NewPublicRateLimitMiddlewareWithMetrics(cfg)
 	if err != nil {
 		return nil, err
 	}
-	return rl.Middleware(), nil
+	return mw, nil
 }
 
 // PublicRateLimitMiddleware resolves rate-limit configuration from lookup

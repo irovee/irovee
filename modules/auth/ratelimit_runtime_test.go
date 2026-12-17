@@ -186,6 +186,88 @@ func TestPublicRateLimitMiddlewareDisabledIsNoop(t *testing.T) {
 	}
 }
 
+func TestPublicRateLimitMiddlewareWithMetricsTracksAllowedAndLimited(t *testing.T) {
+	mw, metrics, err := authmod.NewPublicRateLimitMiddlewareWithMetrics(authmod.DefaultPublicAuthRateLimitConfig())
+	if err != nil {
+		t.Fatalf("middleware: %v", err)
+	}
+	if metrics == nil {
+		t.Fatal("metrics recorder must be non-nil")
+	}
+	handler := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	do := func() int {
+		req := httptest.NewRequest(http.MethodPost, "/auth/v1/password-resets/request-for-host", nil)
+		req.RemoteAddr = "203.0.113.60:4321"
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	for i := 0; i < 2; i++ {
+		if code := do(); code != http.StatusOK {
+			t.Fatalf("allowed request %d = %d", i, code)
+		}
+	}
+	if code := do(); code != http.StatusTooManyRequests {
+		t.Fatalf("limited request = %d, want 429", code)
+	}
+
+	snap := metrics.Snapshot()
+	if snap.TotalRequests != 3 || snap.TotalLimited != 1 || snap.TotalErrors != 0 {
+		t.Fatalf("metrics totals = %+v", snap)
+	}
+	route := snap.Routes["password_reset.request"]
+	if route.Requests != 3 || route.Limited != 1 || route.Errors != 0 {
+		t.Fatalf("route counters = %+v all=%+v", route, snap.Routes)
+	}
+	var text strings.Builder
+	if err := metrics.ExportText(&text); err != nil {
+		t.Fatalf("export text: %v", err)
+	}
+	for _, needle := range []string{
+		`auth_rate_limit_requests_total{route="password_reset.request"} 3`,
+		`auth_rate_limit_limited_total{route="password_reset.request"} 1`,
+		`auth_rate_limit_requests_total 3`,
+		`auth_rate_limit_limited_total 1`,
+	} {
+		if !strings.Contains(text.String(), needle) {
+			t.Fatalf("export missing %q:\n%s", needle, text.String())
+		}
+	}
+	if strings.Contains(text.String(), "203.0.113.60") {
+		t.Fatalf("export leaked client IP:\n%s", text.String())
+	}
+}
+
+func TestPublicRateLimitMiddlewareWithMetricsDisabledReturnsZeroRecorder(t *testing.T) {
+	cfg := authmod.DefaultPublicAuthRateLimitConfig()
+	cfg.Enabled = false
+	mw, metrics, err := authmod.NewPublicRateLimitMiddlewareWithMetrics(cfg)
+	if err != nil {
+		t.Fatalf("disabled middleware: %v", err)
+	}
+	if metrics == nil {
+		t.Fatal("disabled metrics recorder must be non-nil")
+	}
+	handler := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	for i := 0; i < 5; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/auth/v1/password-resets/request-for-host", nil)
+		req.RemoteAddr = "203.0.113.61:1234"
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("disabled request %d = %d", i, rec.Code)
+		}
+	}
+	snap := metrics.Snapshot()
+	if snap.TotalRequests != 0 || snap.TotalLimited != 0 || snap.TotalErrors != 0 || len(snap.Routes) != 0 {
+		t.Fatalf("disabled metrics snapshot = %+v", snap)
+	}
+}
+
 func TestPublicRateLimitMiddlewareIntegrationHarnessPathsAndEnvelope(t *testing.T) {
 	mw, err := authmod.PublicRateLimitMiddleware(rateLimitLookup(nil))
 	if err != nil {

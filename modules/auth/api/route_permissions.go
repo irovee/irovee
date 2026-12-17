@@ -1,0 +1,381 @@
+package api
+
+// Wave-5 route-level permission enforcement.
+//
+// Every authenticated wave-5 HTTP route requires verified claims with a
+// non-empty subject (401 otherwise) and an explicit permission grant carried
+// in the signed httpx.Claims permissions list (403 otherwise). Request
+// headers, query parameters, and bodies are never permission authority
+// sources. Handler-level tenant/platform/partner authorization checks remain
+// in place as defense in depth.
+//
+// Platform-administrator bypass follows the signed claim contract: a token
+// with platform_admin=true and a non-empty jti may bypass the route
+// permission check. A platform_admin claim without jti is rejected as invalid
+// (403 auth.platform_admin_invalid) instead of being trusted.
+//
+// Public routes under /v1/public/ (partner entry/signup/bootstrap, public
+// branding assets, tenant resolution/discovery) stay unauthenticated and are
+// never wrapped by these helpers.
+//
+// Permission codes below are Auth-owned OSS constants. They must be published
+// in the EE auth policy catalog/manifest before role grants can carry them:
+//   - auth.platform_admin.read / auth.platform_admin.manage
+//   - auth.tenant_member.read / auth.tenant_member.manage
+//   - auth.tenant_invite.read / auth.tenant_invite.manage
+//   - auth.tenant_onboarding.read / auth.tenant_onboarding.manage
+//   - auth.partner_admin.read / auth.partner_admin.manage
+//   - auth.partner_onboarding.read / auth.partner_onboarding.manage
+//   - auth.support_delegation.read / auth.support_delegation.manage
+//   - auth.module_entitlement.read / auth.module_entitlement.manage
+//   - auth.module_purge.read / auth.module_purge.manage
+//   - auth.tenant_deletion.read / auth.tenant_deletion.manage
+//   - auth.branding.read / auth.branding.manage
+//   - auth.tenant_domain.read / auth.tenant_domain.manage
+// auth.partner_onboarding.execute is already published and continues to gate
+// internal partner onboarding participant routes.
+
+import (
+	"net/http"
+	"strings"
+
+	"github.com/irovee/starter-base/httpx"
+)
+
+const (
+	PermissionPlatformAdminRead   = "auth.platform_admin.read"
+	PermissionPlatformAdminManage = "auth.platform_admin.manage"
+
+	PermissionTenantMemberRead   = "auth.tenant_member.read"
+	PermissionTenantMemberManage = "auth.tenant_member.manage"
+
+	PermissionTenantInviteRead   = "auth.tenant_invite.read"
+	PermissionTenantInviteManage = "auth.tenant_invite.manage"
+
+	PermissionTenantOnboardingRead   = "auth.tenant_onboarding.read"
+	PermissionTenantOnboardingManage = "auth.tenant_onboarding.manage"
+
+	PermissionPartnerAdminRead   = "auth.partner_admin.read"
+	PermissionPartnerAdminManage = "auth.partner_admin.manage"
+
+	PermissionPartnerOnboardingRead   = "auth.partner_onboarding.read"
+	PermissionPartnerOnboardingManage = "auth.partner_onboarding.manage"
+
+	// PermissionPartnerOnboardingExecute is the existing Auth-owned
+	// participant permission for internal partner onboarding service routes.
+	PermissionPartnerOnboardingExecute = "auth.partner_onboarding.execute"
+
+	PermissionSupportDelegationRead   = "auth.support_delegation.read"
+	PermissionSupportDelegationManage = "auth.support_delegation.manage"
+
+	PermissionModuleEntitlementRead   = "auth.module_entitlement.read"
+	PermissionModuleEntitlementManage = "auth.module_entitlement.manage"
+
+	PermissionModulePurgeRead   = "auth.module_purge.read"
+	PermissionModulePurgeManage = "auth.module_purge.manage"
+
+	PermissionTenantDeletionRead   = "auth.tenant_deletion.read"
+	PermissionTenantDeletionManage = "auth.tenant_deletion.manage"
+
+	PermissionBrandingRead   = "auth.branding.read"
+	PermissionBrandingManage = "auth.branding.manage"
+
+	PermissionTenantDomainRead   = "auth.tenant_domain.read"
+	PermissionTenantDomainManage = "auth.tenant_domain.manage"
+)
+
+func writeRoutePermissionError(w http.ResponseWriter, status int, code, message string) {
+	tmWriteError(w, status, code, message)
+}
+
+// checkRoutePermission enforces verified subject plus required permission
+// from request-context claims. Empty required permissions fail closed.
+func checkRoutePermission(w http.ResponseWriter, r *http.Request, required string) bool {
+	if r == nil {
+		writeRoutePermissionError(w, http.StatusUnauthorized, "unauthorized", "authenticated user is required")
+		return false
+	}
+	claims, ok := httpx.ClaimsFromContext(r.Context())
+	if !ok || claims == nil || strings.TrimSpace(claims.Subject) == "" {
+		writeRoutePermissionError(w, http.StatusUnauthorized, "unauthorized", "authenticated user is required")
+		return false
+	}
+	if claims.PlatformAdmin {
+		if strings.TrimSpace(claims.ID) == "" {
+			writeRoutePermissionError(w, http.StatusForbidden, "auth.platform_admin_invalid", "platform admin token requires jti")
+			return false
+		}
+		return true
+	}
+	required = strings.TrimSpace(required)
+	if required == "" {
+		writeRoutePermissionError(w, http.StatusForbidden, "auth.permission_denied", "required permission is not configured")
+		return false
+	}
+	if !httpx.PermissionInList(claims.Permissions, required) {
+		writeRoutePermissionError(w, http.StatusForbidden, "auth.permission_denied", "missing required permission")
+		return false
+	}
+	return true
+}
+
+// requireRoutePermission wraps next with a verified-subject + permission
+// check for one explicit permission code.
+func requireRoutePermission(permission string, next http.HandlerFunc) http.HandlerFunc {
+	if next == nil {
+		next = http.NotFound
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !checkRoutePermission(w, r, permission) {
+			return
+		}
+		next(w, r)
+	}
+}
+
+// requireRoutePermissionByMethod wraps a multi-method handler that mixes read
+// and mutation methods. GET/HEAD require readPermission; every other method
+// requires managePermission (fail closed for unmapped mutations).
+func requireRoutePermissionByMethod(readPermission, managePermission string, next http.HandlerFunc) http.HandlerFunc {
+	if next == nil {
+		next = http.NotFound
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		permission := managePermission
+		if r != nil && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+			permission = readPermission
+		}
+		if !checkRoutePermission(w, r, permission) {
+			return
+		}
+		next(w, r)
+	}
+}
+
+// wave5RoutePermissionRule is one explicit method + path pattern permission
+// mapping. Pattern segments wrapped in {braces} match one non-empty path
+// segment; a trailing slash matches any subroute under that prefix.
+type wave5RoutePermissionRule struct {
+	Method     string
+	Pattern    string
+	Permission string
+	Public     bool
+}
+
+// wave5RoutePermissionTable is the explicit mapping used by the optional
+// catch-all route permission wrapper and by permission documentation/tests.
+// The individual Mount* methods wrap every route with the same permissions.
+var wave5RoutePermissionTable = []wave5RoutePermissionRule{
+	// Public surfaces stay open.
+	{Method: "", Pattern: "/v1/public/", Public: true},
+
+	// Platform administration.
+	{Method: http.MethodGet, Pattern: "/v1/platform-admin-invites", Permission: PermissionPlatformAdminRead},
+	{Method: http.MethodPost, Pattern: "/v1/platform-admin-invites", Permission: PermissionPlatformAdminManage},
+	{Method: http.MethodPost, Pattern: "/v1/platform-admin-invites/accept", Permission: PermissionPlatformAdminManage},
+	{Method: http.MethodPost, Pattern: "/v1/platform-admin-invites/{id}/revoke", Permission: PermissionPlatformAdminManage},
+	{Method: http.MethodGet, Pattern: "/v1/platform-admins", Permission: PermissionPlatformAdminRead},
+	{Method: http.MethodPost, Pattern: "/v1/platform-admins/{id}/revoke", Permission: PermissionPlatformAdminManage},
+
+	// Tenant members.
+	{Method: http.MethodGet, Pattern: "/v1/tenant-members", Permission: PermissionTenantMemberRead},
+	{Method: http.MethodPost, Pattern: "/v1/tenant-members", Permission: PermissionTenantMemberManage},
+	{Method: http.MethodPost, Pattern: "/v1/tenant-members/{id}/remove", Permission: PermissionTenantMemberManage},
+	{Method: http.MethodPost, Pattern: "/v1/tenant-members/{id}/suspend", Permission: PermissionTenantMemberManage},
+	{Method: http.MethodPost, Pattern: "/v1/tenant-members/{id}/role", Permission: PermissionTenantMemberManage},
+
+	// Tenant invites.
+	{Method: http.MethodGet, Pattern: "/v1/tenant-invites", Permission: PermissionTenantInviteRead},
+	{Method: http.MethodPost, Pattern: "/v1/tenant-invites", Permission: PermissionTenantInviteManage},
+	{Method: http.MethodPost, Pattern: "/v1/tenant-invites/accept", Permission: PermissionTenantInviteManage},
+	{Method: http.MethodPost, Pattern: "/v1/tenant-invites/{id}/revoke", Permission: PermissionTenantInviteManage},
+
+	// Tenant onboarding basics.
+	{Method: http.MethodGet, Pattern: "/v1/tenant-onboarding", Permission: PermissionTenantOnboardingRead},
+	{Method: http.MethodPut, Pattern: "/v1/tenant-onboarding/organization", Permission: PermissionTenantOnboardingManage},
+	{Method: http.MethodPost, Pattern: "/v1/tenant-onboarding/organization", Permission: PermissionTenantOnboardingManage},
+	{Method: http.MethodPut, Pattern: "/v1/tenant-onboarding/legal-entity", Permission: PermissionTenantOnboardingManage},
+	{Method: http.MethodPost, Pattern: "/v1/tenant-onboarding/legal-entity", Permission: PermissionTenantOnboardingManage},
+	{Method: http.MethodPut, Pattern: "/v1/tenant-onboarding/regional-settings", Permission: PermissionTenantOnboardingManage},
+	{Method: http.MethodPost, Pattern: "/v1/tenant-onboarding/regional-settings", Permission: PermissionTenantOnboardingManage},
+
+	// Partner administration.
+	{Method: http.MethodGet, Pattern: "/v1/partners", Permission: PermissionPartnerAdminRead},
+	{Method: http.MethodPost, Pattern: "/v1/partners/{id}/admin-invites", Permission: PermissionPartnerAdminManage},
+	{Method: http.MethodGet, Pattern: "/v1/partner-admin-invites", Permission: PermissionPartnerAdminRead},
+	{Method: http.MethodPost, Pattern: "/v1/partner-admin-invites", Permission: PermissionPartnerAdminManage},
+	{Method: http.MethodPost, Pattern: "/v1/partner-admin-invites/accept", Permission: PermissionPartnerAdminManage},
+	{Method: http.MethodPost, Pattern: "/v1/partner-admin-invites/{id}/revoke", Permission: PermissionPartnerAdminManage},
+	{Method: http.MethodPost, Pattern: "/v1/partner-admins/{id}/revoke", Permission: PermissionPartnerAdminManage},
+
+	// Partner onboarding + continuity.
+	{Method: http.MethodGet, Pattern: "/v1/platform/partner-onboardings", Permission: PermissionPartnerOnboardingRead},
+	{Method: http.MethodPost, Pattern: "/v1/platform/partner-onboardings", Permission: PermissionPartnerOnboardingManage},
+	{Method: http.MethodGet, Pattern: "/v1/platform/partner-onboardings/{id}", Permission: PermissionPartnerOnboardingRead},
+	{Method: http.MethodPatch, Pattern: "/v1/platform/partner-onboardings/{id}", Permission: PermissionPartnerOnboardingManage},
+	{Method: http.MethodPost, Pattern: "/v1/platform/partner-onboardings/{id}/submit", Permission: PermissionPartnerOnboardingManage},
+	{Method: http.MethodPost, Pattern: "/v1/platform/partner-onboardings/{id}/retry", Permission: PermissionPartnerOnboardingManage},
+	{Method: http.MethodPost, Pattern: "/v1/platform/partner-onboardings/{id}/cancel", Permission: PermissionPartnerOnboardingManage},
+	{Method: http.MethodPost, Pattern: "/v1/internal/partner-onboardings/{id}/readiness", Permission: PermissionPartnerOnboardingExecute},
+	{Method: http.MethodPost, Pattern: "/v1/internal/partner-onboardings/{id}/control-plane", Permission: PermissionPartnerOnboardingExecute},
+	{Method: http.MethodPost, Pattern: "/v1/internal/partner-customers/continuity", Permission: PermissionPartnerOnboardingManage},
+	{Method: http.MethodGet, Pattern: "/v1/internal/partner-customers/continuity/{id}", Permission: PermissionPartnerOnboardingRead},
+
+	// Support delegation.
+	{Method: http.MethodPost, Pattern: "/v1/support-delegation-grants", Permission: PermissionSupportDelegationManage},
+	{Method: http.MethodGet, Pattern: "/v1/support-delegation-grants", Permission: PermissionSupportDelegationRead},
+	{Method: http.MethodGet, Pattern: "/v1/support-delegation-grants/{id}", Permission: PermissionSupportDelegationRead},
+	{Method: http.MethodPost, Pattern: "/v1/support-delegation-grants/{id}/sessions", Permission: PermissionSupportDelegationManage},
+	{Method: http.MethodPost, Pattern: "/v1/support-delegation-grants/{id}/revoke", Permission: PermissionSupportDelegationManage},
+
+	// Module entitlements.
+	{Method: http.MethodGet, Pattern: "/v1/modules/catalog", Permission: PermissionModuleEntitlementRead},
+	{Method: http.MethodGet, Pattern: "/v1/modules/effective", Permission: PermissionModuleEntitlementRead},
+	{Method: http.MethodGet, Pattern: "/v1/modules", Permission: PermissionModuleEntitlementRead},
+	{Method: http.MethodPost, Pattern: "/v1/modules/{moduleKey}/{action}", Permission: PermissionModuleEntitlementManage},
+	{Method: http.MethodGet, Pattern: "/v1/app/modules", Permission: PermissionModuleEntitlementRead},
+	{Method: http.MethodPut, Pattern: "/v1/app/modules/{moduleKey}", Permission: PermissionModuleEntitlementManage},
+	{Method: http.MethodGet, Pattern: "/v1/app/deletion-policy", Permission: PermissionModuleEntitlementRead},
+	{Method: http.MethodPut, Pattern: "/v1/app/deletion-policy", Permission: PermissionModuleEntitlementManage},
+
+	// Module purge jobs.
+	{Method: http.MethodPost, Pattern: "/v1/module-purge-jobs", Permission: PermissionModulePurgeManage},
+	{Method: http.MethodGet, Pattern: "/v1/module-purge-jobs", Permission: PermissionModulePurgeRead},
+	{Method: http.MethodGet, Pattern: "/v1/module-purge-jobs/{id}", Permission: PermissionModulePurgeRead},
+	{Method: http.MethodPost, Pattern: "/v1/module-purge-jobs/{id}/cancel", Permission: PermissionModulePurgeManage},
+	{Method: http.MethodPost, Pattern: "/v1/module-purge-jobs/{id}/retry", Permission: PermissionModulePurgeManage},
+	{Method: http.MethodGet, Pattern: "/v1/module-purge-jobs/{id}/events", Permission: PermissionModulePurgeRead},
+	{Method: http.MethodGet, Pattern: "/v1/module-purge-jobs/{id}/terminal-evidence", Permission: PermissionModulePurgeRead},
+	{Method: http.MethodPost, Pattern: "/v1/module-purge-events", Permission: PermissionModulePurgeManage},
+	{Method: http.MethodPost, Pattern: "/v1/module-purge-events/terminal", Permission: PermissionModulePurgeManage},
+	{Method: http.MethodPost, Pattern: "/v1/module-purge-events/inbox", Permission: PermissionModulePurgeManage},
+
+	// Tenant deletion lifecycle.
+	{Method: http.MethodPost, Pattern: "/v1/tenant-deletion-requests", Permission: PermissionTenantDeletionManage},
+	{Method: http.MethodGet, Pattern: "/v1/tenant-deletion-request", Permission: PermissionTenantDeletionRead},
+	{Method: http.MethodPost, Pattern: "/v1/tenant-deletion-request/restore", Permission: PermissionTenantDeletionManage},
+	{Method: http.MethodPost, Pattern: "/v1/tenant-deletion-request/cancel", Permission: PermissionTenantDeletionManage},
+	{Method: http.MethodPost, Pattern: "/v1/tenant-deletion-request/retry", Permission: PermissionTenantDeletionManage},
+	{Method: http.MethodPost, Pattern: "/v1/tenant-deletion-request/execute", Permission: PermissionTenantDeletionManage},
+
+	// Branding administration (public assets stay under /v1/public/).
+	{Method: http.MethodGet, Pattern: "/v1/branding", Permission: PermissionBrandingRead},
+	{Method: http.MethodPut, Pattern: "/v1/branding/draft", Permission: PermissionBrandingManage},
+	{Method: http.MethodPost, Pattern: "/v1/branding/publish", Permission: PermissionBrandingManage},
+	{Method: http.MethodPost, Pattern: "/v1/branding/restore-inherited", Permission: PermissionBrandingManage},
+	{Method: http.MethodPost, Pattern: "/v1/branding/assets", Permission: PermissionBrandingManage},
+	{Method: http.MethodGet, Pattern: "/v1/partners/{id}/branding", Permission: PermissionBrandingRead},
+	{Method: http.MethodPut, Pattern: "/v1/partners/{id}/branding/draft", Permission: PermissionBrandingManage},
+	{Method: http.MethodPost, Pattern: "/v1/partners/{id}/branding/publish", Permission: PermissionBrandingManage},
+	{Method: http.MethodPost, Pattern: "/v1/partners/{id}/branding/assets", Permission: PermissionBrandingManage},
+	{Method: http.MethodGet, Pattern: "/v1/branding/base-domains", Permission: PermissionBrandingRead},
+	{Method: http.MethodPost, Pattern: "/v1/branding/base-domains", Permission: PermissionBrandingManage},
+	{Method: http.MethodPost, Pattern: "/v1/branding/base-domains/{id}/verify", Permission: PermissionBrandingManage},
+	{Method: http.MethodPost, Pattern: "/v1/branding/base-domains/{id}/rotate-challenge", Permission: PermissionBrandingManage},
+	{Method: http.MethodPost, Pattern: "/v1/branding/base-domains/{id}/disable", Permission: PermissionBrandingManage},
+	{Method: http.MethodGet, Pattern: "/v1/partners/{id}/branding/base-domains", Permission: PermissionBrandingRead},
+	{Method: http.MethodPost, Pattern: "/v1/partners/{id}/branding/base-domains", Permission: PermissionBrandingManage},
+	{Method: http.MethodPost, Pattern: "/v1/partners/{id}/branding/base-domains/{domainID}/verify", Permission: PermissionBrandingManage},
+	{Method: http.MethodPost, Pattern: "/v1/partners/{id}/branding/base-domains/{domainID}/rotate-challenge", Permission: PermissionBrandingManage},
+	{Method: http.MethodPost, Pattern: "/v1/partners/{id}/branding/base-domains/{domainID}/disable", Permission: PermissionBrandingManage},
+	{Method: http.MethodGet, Pattern: "/v1/internal/partner-branding-domains/{domainID}/evidence", Permission: PermissionBrandingRead},
+	{Method: http.MethodGet, Pattern: "/v1/internal/partner-branding-domains:resolve-evidence", Permission: PermissionBrandingRead},
+
+	// Tenant-domain management (public resolution/discovery stay under /v1/public/).
+	{Method: http.MethodGet, Pattern: "/v1/domain-management/base-domains/effective", Permission: PermissionTenantDomainRead},
+	{Method: http.MethodGet, Pattern: "/v1/domain-management/tenant-domains", Permission: PermissionTenantDomainRead},
+	{Method: http.MethodPost, Pattern: "/v1/domain-management/tenant-domains/custom", Permission: PermissionTenantDomainManage},
+	{Method: http.MethodPost, Pattern: "/v1/domain-management/tenant-domains/{id}/verify", Permission: PermissionTenantDomainManage},
+	{Method: http.MethodPost, Pattern: "/v1/domain-management/tenant-domains/{id}/set-primary", Permission: PermissionTenantDomainManage},
+	{Method: http.MethodPost, Pattern: "/v1/domain-management/tenant-domains/{id}/disable", Permission: PermissionTenantDomainManage},
+}
+
+func normalizeRoutePermissionMethod(method string) string {
+	method = strings.ToUpper(strings.TrimSpace(method))
+	if method == http.MethodHead {
+		return http.MethodGet
+	}
+	return method
+}
+
+func wave5RoutePatternMatches(pattern, path string) bool {
+	pattern = strings.TrimSpace(pattern)
+	path = strings.TrimSpace(path)
+	if pattern == "" {
+		return false
+	}
+	if strings.HasSuffix(pattern, "/") {
+		return strings.HasPrefix(path, pattern)
+	}
+	pSegs := strings.Split(strings.Trim(pattern, "/"), "/")
+	pathSegs := strings.Split(strings.Trim(path, "/"), "/")
+	if len(pSegs) != len(pathSegs) {
+		return false
+	}
+	for i := range pSegs {
+		seg := pSegs[i]
+		if strings.HasPrefix(seg, "{") && strings.HasSuffix(seg, "}") {
+			if strings.TrimSpace(pathSegs[i]) == "" {
+				return false
+			}
+			continue
+		}
+		if seg != pathSegs[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// wave5RoutePermissionFor resolves the explicit mapping for a request.
+func wave5RoutePermissionFor(method, path string) (permission string, public bool, found bool) {
+	method = normalizeRoutePermissionMethod(method)
+	for _, rule := range wave5RoutePermissionTable {
+		if rule.Method != "" && normalizeRoutePermissionMethod(rule.Method) != method {
+			continue
+		}
+		if !wave5RoutePatternMatches(rule.Pattern, path) {
+			continue
+		}
+		return rule.Permission, rule.Public, true
+	}
+	return "", false, false
+}
+
+func isMutatingHTTPMethod(method string) bool {
+	switch strings.ToUpper(strings.TrimSpace(method)) {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return false
+	default:
+		return true
+	}
+}
+
+// requireWave5RouteAccess is an optional catch-all wrapper over the explicit
+// wave5RoutePermissionTable. Public routes pass through; mapped routes require
+// the mapped permission; unmapped mutating routes fail closed with 403 so a
+// newly added mutation cannot accidentally serve without an explicit gate.
+func requireWave5RouteAccess(next http.Handler) http.Handler {
+	if next == nil {
+		next = http.NotFoundHandler()
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		permission, public, found := wave5RoutePermissionFor(r.Method, r.URL.Path)
+		if !found {
+			if isMutatingHTTPMethod(r.Method) {
+				writeRoutePermissionError(w, http.StatusForbidden, "auth.permission_denied", "route permission is not configured")
+				return
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
+		if public {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if !checkRoutePermission(w, r, permission) {
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}

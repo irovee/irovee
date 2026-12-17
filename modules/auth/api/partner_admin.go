@@ -53,11 +53,16 @@ func (h *Handler) MountPartnerAdmin(mux *http.ServeMux, opts PartnerAdminHTTPOpt
 		return
 	}
 	pa := &partnerAdminHTTP{svc: svc}
-	mux.HandleFunc("/v1/partners", pa.listPartners)
-	mux.HandleFunc("/v1/partners/", pa.partnerSubroute)
-	mux.HandleFunc("/v1/partner-admin-invites", pa.invitesRoot)
-	mux.HandleFunc("/v1/partner-admin-invites/", pa.invitesSubroute)
-	mux.HandleFunc("/v1/partner-admins/", pa.adminsSubroute)
+	mux.HandleFunc("/v1/partners", requireRoutePermissionByMethod(
+		PermissionPartnerAdminRead, PermissionPartnerAdminManage, pa.listPartners))
+	mux.HandleFunc("/v1/partners/", requireRoutePermission(
+		PermissionPartnerAdminManage, pa.partnerSubroute))
+	mux.HandleFunc("/v1/partner-admin-invites", requireRoutePermissionByMethod(
+		PermissionPartnerAdminRead, PermissionPartnerAdminManage, pa.invitesRoot))
+	mux.HandleFunc("/v1/partner-admin-invites/", requireRoutePermission(
+		PermissionPartnerAdminManage, pa.invitesSubroute))
+	mux.HandleFunc("/v1/partner-admins/", requireRoutePermission(
+		PermissionPartnerAdminManage, pa.adminsSubroute))
 }
 
 type partnerAdminCreateInviteBody struct {

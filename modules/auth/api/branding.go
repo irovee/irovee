@@ -64,32 +64,32 @@ func (h *Handler) MountBranding(mux *http.ServeMux, opts BrandingHTTPOptions) {
 	}
 	bh := &brandingHTTP{store: h.store, svc: svc, domains: domSvc}
 
-	mux.HandleFunc("GET /v1/branding", bh.get)
-	mux.HandleFunc("PUT /v1/branding/draft", bh.saveDraft)
-	mux.HandleFunc("POST /v1/branding/publish", bh.publish)
-	mux.HandleFunc("POST /v1/branding/restore-inherited", bh.restoreInherited)
-	mux.HandleFunc("POST /v1/branding/assets", bh.upload)
+	mux.HandleFunc("GET /v1/branding", requireRoutePermission(PermissionBrandingRead, bh.get))
+	mux.HandleFunc("PUT /v1/branding/draft", requireRoutePermission(PermissionBrandingManage, bh.saveDraft))
+	mux.HandleFunc("POST /v1/branding/publish", requireRoutePermission(PermissionBrandingManage, bh.publish))
+	mux.HandleFunc("POST /v1/branding/restore-inherited", requireRoutePermission(PermissionBrandingManage, bh.restoreInherited))
+	mux.HandleFunc("POST /v1/branding/assets", requireRoutePermission(PermissionBrandingManage, bh.upload))
 	mux.HandleFunc("GET /v1/public/branding/assets/{id}", bh.publicAsset)
 
-	mux.HandleFunc("GET /v1/partners/{id}/branding", bh.getPartner)
-	mux.HandleFunc("PUT /v1/partners/{id}/branding/draft", bh.savePartnerDraft)
-	mux.HandleFunc("POST /v1/partners/{id}/branding/publish", bh.publishPartner)
-	mux.HandleFunc("POST /v1/partners/{id}/branding/assets", bh.uploadPartner)
+	mux.HandleFunc("GET /v1/partners/{id}/branding", requireRoutePermission(PermissionBrandingRead, bh.getPartner))
+	mux.HandleFunc("PUT /v1/partners/{id}/branding/draft", requireRoutePermission(PermissionBrandingManage, bh.savePartnerDraft))
+	mux.HandleFunc("POST /v1/partners/{id}/branding/publish", requireRoutePermission(PermissionBrandingManage, bh.publishPartner))
+	mux.HandleFunc("POST /v1/partners/{id}/branding/assets", requireRoutePermission(PermissionBrandingManage, bh.uploadPartner))
 
-	mux.HandleFunc("GET /v1/branding/base-domains", bh.listDomains)
-	mux.HandleFunc("POST /v1/branding/base-domains", bh.createDomain)
-	mux.HandleFunc("POST /v1/branding/base-domains/{domainID}/verify", bh.verifyDomain)
-	mux.HandleFunc("POST /v1/branding/base-domains/{domainID}/rotate-challenge", bh.rotateDomainChallenge)
-	mux.HandleFunc("POST /v1/branding/base-domains/{domainID}/disable", bh.disableDomain)
+	mux.HandleFunc("GET /v1/branding/base-domains", requireRoutePermission(PermissionBrandingRead, bh.listDomains))
+	mux.HandleFunc("POST /v1/branding/base-domains", requireRoutePermission(PermissionBrandingManage, bh.createDomain))
+	mux.HandleFunc("POST /v1/branding/base-domains/{domainID}/verify", requireRoutePermission(PermissionBrandingManage, bh.verifyDomain))
+	mux.HandleFunc("POST /v1/branding/base-domains/{domainID}/rotate-challenge", requireRoutePermission(PermissionBrandingManage, bh.rotateDomainChallenge))
+	mux.HandleFunc("POST /v1/branding/base-domains/{domainID}/disable", requireRoutePermission(PermissionBrandingManage, bh.disableDomain))
 
-	mux.HandleFunc("GET /v1/partners/{id}/branding/base-domains", bh.listPartnerDomains)
-	mux.HandleFunc("POST /v1/partners/{id}/branding/base-domains", bh.createPartnerDomain)
-	mux.HandleFunc("POST /v1/partners/{id}/branding/base-domains/{domainID}/verify", bh.verifyPartnerDomain)
-	mux.HandleFunc("POST /v1/partners/{id}/branding/base-domains/{domainID}/rotate-challenge", bh.rotatePartnerDomainChallenge)
-	mux.HandleFunc("POST /v1/partners/{id}/branding/base-domains/{domainID}/disable", bh.disablePartnerDomain)
+	mux.HandleFunc("GET /v1/partners/{id}/branding/base-domains", requireRoutePermission(PermissionBrandingRead, bh.listPartnerDomains))
+	mux.HandleFunc("POST /v1/partners/{id}/branding/base-domains", requireRoutePermission(PermissionBrandingManage, bh.createPartnerDomain))
+	mux.HandleFunc("POST /v1/partners/{id}/branding/base-domains/{domainID}/verify", requireRoutePermission(PermissionBrandingManage, bh.verifyPartnerDomain))
+	mux.HandleFunc("POST /v1/partners/{id}/branding/base-domains/{domainID}/rotate-challenge", requireRoutePermission(PermissionBrandingManage, bh.rotatePartnerDomainChallenge))
+	mux.HandleFunc("POST /v1/partners/{id}/branding/base-domains/{domainID}/disable", requireRoutePermission(PermissionBrandingManage, bh.disablePartnerDomain))
 
-	mux.HandleFunc("GET /v1/internal/partner-branding-domains/{domainID}/evidence", bh.evidence)
-	mux.HandleFunc("GET /v1/internal/partner-branding-domains:resolve-evidence", bh.resolveEvidence)
+	mux.HandleFunc("GET /v1/internal/partner-branding-domains/{domainID}/evidence", requireRoutePermission(PermissionBrandingRead, bh.evidence))
+	mux.HandleFunc("GET /v1/internal/partner-branding-domains:resolve-evidence", requireRoutePermission(PermissionBrandingRead, bh.resolveEvidence))
 }
 
 type brandingDraftRequest struct {

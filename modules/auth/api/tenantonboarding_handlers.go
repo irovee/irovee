@@ -38,10 +38,14 @@ func (h *Handler) MountTenantOnboarding(mux *http.ServeMux, opts TenantOnboardin
 		return
 	}
 	to := &tenantOnboardingHTTP{svc: svc}
-	mux.HandleFunc("/v1/tenant-onboarding", to.read)
-	mux.HandleFunc("/v1/tenant-onboarding/organization", to.updateOrganization)
-	mux.HandleFunc("/v1/tenant-onboarding/legal-entity", to.updateLegalEntity)
-	mux.HandleFunc("/v1/tenant-onboarding/regional-settings", to.updateRegionalSettings)
+	mux.HandleFunc("/v1/tenant-onboarding", requireRoutePermission(
+		PermissionTenantOnboardingRead, to.read))
+	mux.HandleFunc("/v1/tenant-onboarding/organization", requireRoutePermission(
+		PermissionTenantOnboardingManage, to.updateOrganization))
+	mux.HandleFunc("/v1/tenant-onboarding/legal-entity", requireRoutePermission(
+		PermissionTenantOnboardingManage, to.updateLegalEntity))
+	mux.HandleFunc("/v1/tenant-onboarding/regional-settings", requireRoutePermission(
+		PermissionTenantOnboardingManage, to.updateRegionalSettings))
 }
 
 type tenantOnboardingOrganizationBody struct {

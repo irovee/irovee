@@ -54,10 +54,14 @@ func (h *Handler) MountPlatformAdmin(mux *http.ServeMux, opts PlatformAdminHTTPO
 		return
 	}
 	pa := &platformAdminHTTP{svc: svc}
-	mux.HandleFunc("/v1/platform-admin-invites", pa.invitesRoot)
-	mux.HandleFunc("/v1/platform-admin-invites/", pa.invitesSubroute)
-	mux.HandleFunc("/v1/platform-admins", pa.adminsRoot)
-	mux.HandleFunc("/v1/platform-admins/", pa.adminsSubroute)
+	mux.HandleFunc("/v1/platform-admin-invites", requireRoutePermissionByMethod(
+		PermissionPlatformAdminRead, PermissionPlatformAdminManage, pa.invitesRoot))
+	mux.HandleFunc("/v1/platform-admin-invites/", requireRoutePermission(
+		PermissionPlatformAdminManage, pa.invitesSubroute))
+	mux.HandleFunc("/v1/platform-admins", requireRoutePermission(
+		PermissionPlatformAdminRead, pa.adminsRoot))
+	mux.HandleFunc("/v1/platform-admins/", requireRoutePermission(
+		PermissionPlatformAdminManage, pa.adminsSubroute))
 }
 
 type platformAdminCreateInviteBody struct {

@@ -63,7 +63,10 @@ func routeMountPool(t *testing.T) *pgxpool.Pool {
 }
 
 func routeMountClaims(req *http.Request, tenantID, subject string) *http.Request {
-	claims := &httpx.Claims{TenantID: tenantID, AppID: routeMountApp, RealmID: routeMountRealm, ScopeType: "tenant"}
+	claims := &httpx.Claims{
+		TenantID: tenantID, AppID: routeMountApp, RealmID: routeMountRealm, ScopeType: "tenant",
+		Permissions: wave5AllRoutePermissions(),
+	}
 	claims.Subject = subject
 	return req.WithContext(httpx.WithClaims(req.Context(), claims))
 }

@@ -154,10 +154,14 @@ func tmAPIWithClaims(req *http.Request, tenantID, subject string, platformAdmin 
 	claims := &httpx.Claims{
 		TenantID: tenantID, AppID: tmAPIApp, RealmID: tmAPIRealm,
 		ScopeType: "tenant", PlatformAdmin: platformAdmin,
+		Permissions: wave5AllRoutePermissions(),
 	}
 	claims.Subject = subject
 	if tenantID == "" {
 		claims.ScopeType = "app"
+	}
+	if platformAdmin {
+		claims.ID = "tm-api-test-jti"
 	}
 	return req.WithContext(httpx.WithClaims(req.Context(), claims))
 }

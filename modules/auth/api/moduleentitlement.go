@@ -50,14 +50,22 @@ func (h *Handler) MountModuleEntitlement(mux *http.ServeMux, options ...ModuleEn
 		svc = built
 	}
 	mh := &moduleEntitlementHTTP{service: svc}
-	mux.HandleFunc("GET /v1/modules/catalog", mh.catalog)
-	mux.HandleFunc("GET /v1/modules/effective", mh.effective)
-	mux.HandleFunc("GET /v1/modules", mh.list)
-	mux.HandleFunc("POST /v1/modules/{moduleKey}/{action}", mh.changeTenant)
-	mux.HandleFunc("GET /v1/app/modules", mh.listApp)
-	mux.HandleFunc("PUT /v1/app/modules/{moduleKey}", mh.setApp)
-	mux.HandleFunc("GET /v1/app/deletion-policy", mh.getDeletionPolicy)
-	mux.HandleFunc("PUT /v1/app/deletion-policy", mh.setDeletionPolicy)
+	mux.HandleFunc("GET /v1/modules/catalog", requireRoutePermission(
+		PermissionModuleEntitlementRead, mh.catalog))
+	mux.HandleFunc("GET /v1/modules/effective", requireRoutePermission(
+		PermissionModuleEntitlementRead, mh.effective))
+	mux.HandleFunc("GET /v1/modules", requireRoutePermission(
+		PermissionModuleEntitlementRead, mh.list))
+	mux.HandleFunc("POST /v1/modules/{moduleKey}/{action}", requireRoutePermission(
+		PermissionModuleEntitlementManage, mh.changeTenant))
+	mux.HandleFunc("GET /v1/app/modules", requireRoutePermission(
+		PermissionModuleEntitlementRead, mh.listApp))
+	mux.HandleFunc("PUT /v1/app/modules/{moduleKey}", requireRoutePermission(
+		PermissionModuleEntitlementManage, mh.setApp))
+	mux.HandleFunc("GET /v1/app/deletion-policy", requireRoutePermission(
+		PermissionModuleEntitlementRead, mh.getDeletionPolicy))
+	mux.HandleFunc("PUT /v1/app/deletion-policy", requireRoutePermission(
+		PermissionModuleEntitlementManage, mh.setDeletionPolicy))
 	// Tenant deletion routes are part of the module entitlement lifecycle in
 	// the legacy surface; mount them here too (idempotently) so either mount
 	// point exposes the complete lifecycle.

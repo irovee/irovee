@@ -65,16 +65,26 @@ func (h *Handler) MountModulePurge(mux *http.ServeMux, options ...ModulePurgeHTT
 		svc = built
 	}
 	ph := &modulePurgeHTTP{service: svc}
-	mux.HandleFunc("POST /v1/module-purge-jobs", ph.createJob)
-	mux.HandleFunc("GET /v1/module-purge-jobs", ph.listJobs)
-	mux.HandleFunc("GET /v1/module-purge-jobs/{id}", ph.getJob)
-	mux.HandleFunc("POST /v1/module-purge-jobs/{id}/cancel", ph.cancelJob)
-	mux.HandleFunc("POST /v1/module-purge-jobs/{id}/retry", ph.retryJob)
-	mux.HandleFunc("GET /v1/module-purge-jobs/{id}/events", ph.listEvents)
-	mux.HandleFunc("GET /v1/module-purge-jobs/{id}/terminal-evidence", ph.listTerminalEvidence)
-	mux.HandleFunc("POST /v1/module-purge-events", ph.recordTerminal)
-	mux.HandleFunc("POST /v1/module-purge-events/terminal", ph.recordTerminal)
-	mux.HandleFunc("POST /v1/module-purge-events/inbox", ph.recordInbox)
+	mux.HandleFunc("POST /v1/module-purge-jobs", requireRoutePermission(
+		PermissionModulePurgeManage, ph.createJob))
+	mux.HandleFunc("GET /v1/module-purge-jobs", requireRoutePermission(
+		PermissionModulePurgeRead, ph.listJobs))
+	mux.HandleFunc("GET /v1/module-purge-jobs/{id}", requireRoutePermission(
+		PermissionModulePurgeRead, ph.getJob))
+	mux.HandleFunc("POST /v1/module-purge-jobs/{id}/cancel", requireRoutePermission(
+		PermissionModulePurgeManage, ph.cancelJob))
+	mux.HandleFunc("POST /v1/module-purge-jobs/{id}/retry", requireRoutePermission(
+		PermissionModulePurgeManage, ph.retryJob))
+	mux.HandleFunc("GET /v1/module-purge-jobs/{id}/events", requireRoutePermission(
+		PermissionModulePurgeRead, ph.listEvents))
+	mux.HandleFunc("GET /v1/module-purge-jobs/{id}/terminal-evidence", requireRoutePermission(
+		PermissionModulePurgeRead, ph.listTerminalEvidence))
+	mux.HandleFunc("POST /v1/module-purge-events", requireRoutePermission(
+		PermissionModulePurgeManage, ph.recordTerminal))
+	mux.HandleFunc("POST /v1/module-purge-events/terminal", requireRoutePermission(
+		PermissionModulePurgeManage, ph.recordTerminal))
+	mux.HandleFunc("POST /v1/module-purge-events/inbox", requireRoutePermission(
+		PermissionModulePurgeManage, ph.recordInbox))
 	mountTenantDeletionRoutes(mux, h, opts.TenantDeletionService, opts.TenantDeletionExecutor, opts.Now)
 }
 

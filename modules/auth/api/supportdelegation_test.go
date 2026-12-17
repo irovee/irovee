@@ -110,7 +110,10 @@ func wave6SeedBase(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 }
 
 func wave6WithClaims(r *http.Request, tenantID, appID, subject string) *http.Request {
-	claims := &httpx.Claims{TenantID: tenantID, AppID: appID, RealmID: wave6Realm, ScopeType: "tenant"}
+	claims := &httpx.Claims{
+		TenantID: tenantID, AppID: appID, RealmID: wave6Realm, ScopeType: "tenant",
+		Permissions: wave5AllRoutePermissions(),
+	}
 	claims.Subject = subject
 	return r.WithContext(httpx.WithClaims(r.Context(), claims))
 }

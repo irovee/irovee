@@ -159,10 +159,14 @@ func partnerAPIWithClaims(req *http.Request, tenantID, subject string, platformA
 	claims := &httpx.Claims{
 		TenantID: tenantID, AppID: paApp, RealmID: paRealm,
 		ScopeType: "tenant", PlatformAdmin: platformAdmin, PartnerAdmin: partnerAdmin, PartnerID: partnerID,
+		Permissions: wave5AllRoutePermissions(),
 	}
 	claims.Subject = subject
 	if tenantID == "" {
 		claims.ScopeType = "app"
+	}
+	if platformAdmin {
+		claims.ID = "partner-api-test-jti"
 	}
 	return req.WithContext(httpx.WithClaims(req.Context(), claims))
 }

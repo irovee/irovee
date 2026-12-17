@@ -53,12 +53,12 @@ func (h *Handler) MountTenantDomain(mux *http.ServeMux, opts TenantDomainHTTPOpt
 	}
 	th := &tenantDomainHTTP{store: h.store, svc: svc, branding: brandingSvc}
 
-	mux.HandleFunc("GET /v1/domain-management/base-domains/effective", th.effectiveBaseDomains)
-	mux.HandleFunc("GET /v1/domain-management/tenant-domains", th.list)
-	mux.HandleFunc("POST /v1/domain-management/tenant-domains/custom", th.create)
-	mux.HandleFunc("POST /v1/domain-management/tenant-domains/{id}/verify", th.verify)
-	mux.HandleFunc("POST /v1/domain-management/tenant-domains/{id}/set-primary", th.setPrimary)
-	mux.HandleFunc("POST /v1/domain-management/tenant-domains/{id}/disable", th.disable)
+	mux.HandleFunc("GET /v1/domain-management/base-domains/effective", requireRoutePermission(PermissionTenantDomainRead, th.effectiveBaseDomains))
+	mux.HandleFunc("GET /v1/domain-management/tenant-domains", requireRoutePermission(PermissionTenantDomainRead, th.list))
+	mux.HandleFunc("POST /v1/domain-management/tenant-domains/custom", requireRoutePermission(PermissionTenantDomainManage, th.create))
+	mux.HandleFunc("POST /v1/domain-management/tenant-domains/{id}/verify", requireRoutePermission(PermissionTenantDomainManage, th.verify))
+	mux.HandleFunc("POST /v1/domain-management/tenant-domains/{id}/set-primary", requireRoutePermission(PermissionTenantDomainManage, th.setPrimary))
+	mux.HandleFunc("POST /v1/domain-management/tenant-domains/{id}/disable", requireRoutePermission(PermissionTenantDomainManage, th.disable))
 
 	mux.HandleFunc("GET /v1/public/tenant-resolution", th.resolveTenant)
 	mux.HandleFunc("POST /v1/public/tenant-discovery", th.discover)

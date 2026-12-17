@@ -49,8 +49,10 @@ func (h *Handler) MountTenantInvite(mux *http.ServeMux, opts TenantInviteHTTPOpt
 		return
 	}
 	ti := &tenantInviteHTTP{svc: svc}
-	mux.HandleFunc("/v1/tenant-invites", ti.invitesRoot)
-	mux.HandleFunc("/v1/tenant-invites/", ti.invitesSubroute)
+	mux.HandleFunc("/v1/tenant-invites", requireRoutePermissionByMethod(
+		PermissionTenantInviteRead, PermissionTenantInviteManage, ti.invitesRoot))
+	mux.HandleFunc("/v1/tenant-invites/", requireRoutePermission(
+		PermissionTenantInviteManage, ti.invitesSubroute))
 }
 
 type tenantInviteCreateBody struct {

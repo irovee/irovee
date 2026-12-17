@@ -94,13 +94,14 @@ func seedWave5APIRealmAppTenant(t *testing.T, ctx context.Context, pool *pgxpool
 }
 
 type wave5APIClaims struct {
-	subject   string
-	platform  bool
-	partner   bool
-	partnerID string
-	scopeType string
-	tenantID  string
-	appID     string
+	subject     string
+	platform    bool
+	partner     bool
+	partnerID   string
+	scopeType   string
+	tenantID    string
+	appID       string
+	permissions []string
 }
 
 func wave5APIWithClaims(r *http.Request, c wave5APIClaims) *http.Request {
@@ -112,6 +113,14 @@ func wave5APIWithClaims(r *http.Request, c wave5APIClaims) *http.Request {
 	claims.ScopeType = c.scopeType
 	claims.TenantID = c.tenantID
 	claims.AppID = c.appID
+	permissions := c.permissions
+	if permissions == nil {
+		permissions = wave5AllRoutePermissions()
+	}
+	claims.Permissions = append([]string(nil), permissions...)
+	if c.platform {
+		claims.ID = "wave5-api-test-jti"
+	}
 	return r.WithContext(httpx.WithClaims(r.Context(), claims))
 }
 

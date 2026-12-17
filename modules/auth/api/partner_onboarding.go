@@ -117,9 +117,12 @@ func (h *Handler) MountPartnerOnboarding(mux *http.ServeMux, opts PartnerOnboard
 		return
 	}
 	po := &partnerOnboardingHTTP{svc: svc, now: now}
-	mux.HandleFunc("/v1/platform/partner-onboardings", po.collection)
-	mux.HandleFunc("/v1/platform/partner-onboardings/", po.item)
-	mux.HandleFunc("/v1/internal/partner-onboardings/", po.internalItem)
+	mux.HandleFunc("/v1/platform/partner-onboardings", requireRoutePermissionByMethod(
+		PermissionPartnerOnboardingRead, PermissionPartnerOnboardingManage, po.collection))
+	mux.HandleFunc("/v1/platform/partner-onboardings/", requireRoutePermissionByMethod(
+		PermissionPartnerOnboardingRead, PermissionPartnerOnboardingManage, po.item))
+	mux.HandleFunc("/v1/internal/partner-onboardings/", requireRoutePermission(
+		PermissionPartnerOnboardingExecute, po.internalItem))
 }
 
 type partnerOnboardingHTTP struct {
@@ -138,8 +141,10 @@ func (h *Handler) MountPartnerContinuity(mux *http.ServeMux, opts PartnerOnboard
 		now = func() time.Time { return time.Now().UTC() }
 	}
 	pc := &partnerContinuityHTTP{store: h.store, now: now}
-	mux.HandleFunc("/v1/internal/partner-customers/continuity", pc.apply)
-	mux.HandleFunc("/v1/internal/partner-customers/continuity/", pc.verify)
+	mux.HandleFunc("/v1/internal/partner-customers/continuity", requireRoutePermission(
+		PermissionPartnerOnboardingManage, pc.apply))
+	mux.HandleFunc("/v1/internal/partner-customers/continuity/", requireRoutePermission(
+		PermissionPartnerOnboardingRead, pc.verify))
 }
 
 type partnerContinuityHTTP struct {

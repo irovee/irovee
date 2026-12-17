@@ -54,12 +54,18 @@ func mountTenantDeletionRoutes(mux *http.ServeMux, h *Handler, svc *ceremony.Ten
 		svc = built
 	}
 	th := &tenantDeletionHTTP{service: svc}
-	tenantDeletionRegister(mux, "POST /v1/tenant-deletion-requests", th.request)
-	tenantDeletionRegister(mux, "GET /v1/tenant-deletion-request", th.get)
-	tenantDeletionRegister(mux, "POST /v1/tenant-deletion-request/restore", th.restore)
-	tenantDeletionRegister(mux, "POST /v1/tenant-deletion-request/cancel", th.restore)
-	tenantDeletionRegister(mux, "POST /v1/tenant-deletion-request/retry", th.retry)
-	tenantDeletionRegister(mux, "POST /v1/tenant-deletion-request/execute", th.execute)
+	tenantDeletionRegister(mux, "POST /v1/tenant-deletion-requests", requireRoutePermission(
+		PermissionTenantDeletionManage, th.request))
+	tenantDeletionRegister(mux, "GET /v1/tenant-deletion-request", requireRoutePermission(
+		PermissionTenantDeletionRead, th.get))
+	tenantDeletionRegister(mux, "POST /v1/tenant-deletion-request/restore", requireRoutePermission(
+		PermissionTenantDeletionManage, th.restore))
+	tenantDeletionRegister(mux, "POST /v1/tenant-deletion-request/cancel", requireRoutePermission(
+		PermissionTenantDeletionManage, th.restore))
+	tenantDeletionRegister(mux, "POST /v1/tenant-deletion-request/retry", requireRoutePermission(
+		PermissionTenantDeletionManage, th.retry))
+	tenantDeletionRegister(mux, "POST /v1/tenant-deletion-request/execute", requireRoutePermission(
+		PermissionTenantDeletionManage, th.execute))
 }
 
 func tenantDeletionRequireClaims(r *http.Request) (string, string, bool) {

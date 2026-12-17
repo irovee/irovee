@@ -45,6 +45,9 @@ func partnerLifecycleClaims(req *http.Request, subject, tenantID, scopeType stri
 		Permissions: append([]string(nil), permissions...), CallerModule: callerModule,
 	}
 	claims.Subject = subject
+	if platformAdmin {
+		claims.ID = "partner-lifecycle-test-jti"
+	}
 	return req.WithContext(httpx.WithClaims(req.Context(), claims))
 }
 

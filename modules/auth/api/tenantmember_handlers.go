@@ -182,8 +182,10 @@ func (h *Handler) MountTenantMember(mux *http.ServeMux, opts TenantMemberHTTPOpt
 		return
 	}
 	tm := &tenantMemberHTTP{svc: svc}
-	mux.HandleFunc("/v1/tenant-members", tm.membersRoot)
-	mux.HandleFunc("/v1/tenant-members/", tm.membersSubroute)
+	mux.HandleFunc("/v1/tenant-members", requireRoutePermissionByMethod(
+		PermissionTenantMemberRead, PermissionTenantMemberManage, tm.membersRoot))
+	mux.HandleFunc("/v1/tenant-members/", requireRoutePermission(
+		PermissionTenantMemberManage, tm.membersSubroute))
 }
 
 type tenantMemberAddBody struct {

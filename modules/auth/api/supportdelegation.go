@@ -52,11 +52,16 @@ func (h *Handler) MountSupportDelegation(mux *http.ServeMux, options ...SupportD
 		svc = built
 	}
 	sh := &supportDelegationHTTP{service: svc}
-	mux.HandleFunc("POST /v1/support-delegation-grants", sh.create)
-	mux.HandleFunc("GET /v1/support-delegation-grants", sh.list)
-	mux.HandleFunc("GET /v1/support-delegation-grants/{id}", sh.get)
-	mux.HandleFunc("POST /v1/support-delegation-grants/{id}/sessions", sh.linkSession)
-	mux.HandleFunc("POST /v1/support-delegation-grants/{id}/revoke", sh.revoke)
+	mux.HandleFunc("POST /v1/support-delegation-grants", requireRoutePermission(
+		PermissionSupportDelegationManage, sh.create))
+	mux.HandleFunc("GET /v1/support-delegation-grants", requireRoutePermission(
+		PermissionSupportDelegationRead, sh.list))
+	mux.HandleFunc("GET /v1/support-delegation-grants/{id}", requireRoutePermission(
+		PermissionSupportDelegationRead, sh.get))
+	mux.HandleFunc("POST /v1/support-delegation-grants/{id}/sessions", requireRoutePermission(
+		PermissionSupportDelegationManage, sh.linkSession))
+	mux.HandleFunc("POST /v1/support-delegation-grants/{id}/revoke", requireRoutePermission(
+		PermissionSupportDelegationManage, sh.revoke))
 }
 
 type supportDelegationGrantRequest struct {

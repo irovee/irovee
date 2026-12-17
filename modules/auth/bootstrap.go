@@ -28,12 +28,17 @@ import (
 	"github.com/irovee/irovee/modules/auth/internal/ceremony"
 )
 
-// RuntimeAuthConfig is the resolved ceremony/WebAuthn configuration for
-// the auth module's wave-2/3 HTTP routes.
+// RuntimeAuthConfig is the resolved ceremony/WebAuthn/CORS configuration
+// for the auth module's wave-2/3/5 HTTP routes.
 type RuntimeAuthConfig struct {
 	Ceremony ceremony.Config
 	WebAuthn ceremony.WebAuthnConfig
 	Issuer   string
+	// CORSOrigins is the exact-match static allowlist for the Routes()
+	// CORS middleware. Defaults to the configured WebAuthn RP origins when
+	// auth_cors_origins/IROVEE_AUTH_CORS_ORIGINS is unset; wildcards are
+	// rejected by the CORS policy (never widened).
+	CORSOrigins []string
 }
 
 // LoadRuntimeAuthConfig resolves auth runtime configuration env-over-file
@@ -82,11 +87,10 @@ func RuntimeAuthConfigFrom(file map[string]string) (RuntimeAuthConfig, error) {
 		return RuntimeAuthConfig{}, err
 	}
 	originsRaw := iconfig.Str(file, "IROVEE_WEBAUTHN_ORIGINS", "webauthn_origins", "")
-	origins := make([]string, 0, 1)
-	for _, raw := range strings.Split(originsRaw, ",") {
-		if origin := strings.TrimSpace(raw); origin != "" {
-			origins = append(origins, origin)
-		}
+	origins := parseOriginList(originsRaw)
+	corsOrigins := parseOriginList(iconfig.Str(file, "IROVEE_AUTH_CORS_ORIGINS", "auth_cors_origins", ""))
+	if len(corsOrigins) == 0 {
+		corsOrigins = append([]string(nil), origins...)
 	}
 	return RuntimeAuthConfig{
 		Ceremony: ceremony.Config{
@@ -104,8 +108,19 @@ func RuntimeAuthConfigFrom(file map[string]string) (RuntimeAuthConfig, error) {
 			TTL:           webauthnTTL,
 			TimeoutMs:     webauthnTimeoutMs,
 		},
-		Issuer: strings.TrimRight(strings.TrimSpace(iconfig.Str(file, "IROVEE_AUTH_ISSUER", "auth_issuer", "")), "/"),
+		Issuer:      strings.TrimRight(strings.TrimSpace(iconfig.Str(file, "IROVEE_AUTH_ISSUER", "auth_issuer", "")), "/"),
+		CORSOrigins: corsOrigins,
 	}, nil
+}
+
+func parseOriginList(raw string) []string {
+	origins := make([]string, 0, 1)
+	for _, part := range strings.Split(raw, ",") {
+		if origin := strings.TrimSpace(part); origin != "" {
+			origins = append(origins, origin)
+		}
+	}
+	return origins
 }
 
 func durationSetting(key, raw string) (time.Duration, error) {

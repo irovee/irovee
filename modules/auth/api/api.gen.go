@@ -18,6 +18,7 @@ type Handler struct {
 	ceremonyCfg ceremony.Config
 	webAuthnCfg ceremony.WebAuthnConfig
 	issuer      string
+	corsOrigins []string
 }
 
 // New returns the module HTTP handler with zero ceremony/WebAuthn config:
@@ -32,7 +33,10 @@ func New(s *store.Store) *Handler {
 // wave-2/3 surface; missing secrets or relying-party settings stay
 // fail-closed in the handlers that depend on them.
 func NewWithConfig(s *store.Store, cfg ceremony.Config, webAuthn ceremony.WebAuthnConfig, issuer ...string) *Handler {
-	h := &Handler{store: s, ceremonyCfg: cfg, webAuthnCfg: webAuthn}
+	h := &Handler{
+		store: s, ceremonyCfg: cfg, webAuthnCfg: webAuthn,
+		corsOrigins: append([]string(nil), webAuthn.RPOrigins...),
+	}
 	if len(issuer) > 0 {
 		h.issuer = issuer[0]
 	}
@@ -40,9 +44,12 @@ func NewWithConfig(s *store.Store, cfg ceremony.Config, webAuthn ceremony.WebAut
 }
 
 // Routes returns the /v1/... sub-router mounted by the harness.
-// Wave-2/3 mounts below are the minimal wiring added to the generated
+// Wave-2/3/5 mounts below are the minimal wiring added to the generated
 // list routes; handlers live in jwks.go, oauth.go, mfa_handlers.go,
-// webauthn_handlers.go, and hostedlogin.go.
+// webauthn_handlers.go, hostedlogin.go, partner_*.go, branding.go,
+// tenantdomain.go, and wave5_mount.go. CORS headers are applied by the
+// middleware wrapper (exact-match origins; MountCORS preflight catch-all
+// is intentionally not registered on the shared mux).
 func (h *Handler) Routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/v1/swagger/doc.json", h.SwaggerHandler())
@@ -116,8 +123,10 @@ func (h *Handler) Routes() http.Handler {
 	mux.HandleFunc("/v1/organization-member-roles", h.listOrganizationMemberRoles)
 	mux.HandleFunc("/v1/organization-unit-relationships", h.listOrganizationUnitRelationships)
 	mux.HandleFunc("/v1/organizational-units", h.listOrganizationalUnits)
-	mux.HandleFunc("/v1/partners", h.listPartners)
-	mux.HandleFunc("/v1/partner-admin-invites", h.listPartnerAdminInvites)
+	// /v1/partners and /v1/partner-admin-invites are mounted by
+	// mountWave5 below, which delegates to the generated list handlers
+	// for unauthenticated reads and to the wave-5 partner admin handlers
+	// when authenticated claims are present (no duplicate pattern panic).
 	mux.HandleFunc("/v1/partner-customer-continuity-operations", h.listPartnerCustomerContinuityOperations)
 	mux.HandleFunc("/v1/partner-entry-challenges", h.listPartnerEntryChallenges)
 	mux.HandleFunc("/v1/partner-login-handoffs", h.listPartnerLoginHandoffs)
@@ -129,7 +138,9 @@ func (h *Handler) Routes() http.Handler {
 	mux.HandleFunc("/v1/password-policies", h.listPasswordPolicies)
 	mux.HandleFunc("/v1/password-reset-tokens", h.listPasswordResetTokens)
 	mux.HandleFunc("/v1/permission-catalog-versions", h.listPermissionCatalogVersions)
-	mux.HandleFunc("/v1/platform-admin-invites", h.listPlatformAdminInvites)
+	// /v1/platform-admin-invites is mounted by mountWave5 below: generated
+	// list behavior for unauthenticated reads, wave-5 admin handlers with
+	// authenticated claims (no duplicate pattern panic).
 	mux.HandleFunc("/v1/platform-memberships", h.listPlatformMemberships)
 	mux.HandleFunc("/v1/platform-modules", h.listPlatformModules)
 	mux.HandleFunc("/v1/principal-role-scope-assignments", h.listPrincipalRoleScopeAssignments)
@@ -170,7 +181,8 @@ func (h *Handler) Routes() http.Handler {
 	h.MountMFA(mux, MFAHandlerConfig{Ceremony: h.ceremonyCfg})
 	h.MountWebAuthn(mux, WebAuthnHandlerConfig{Ceremony: h.ceremonyCfg, WebAuthn: h.webAuthnCfg})
 	h.MountHostedLogin(mux, HostedLoginHTTPOptions{Ceremony: h.ceremonyCfg})
-	return mux
+	h.mountWave5(mux)
+	return h.CORSMiddleware(CORSHTTPOptions{StaticOrigins: h.corsOrigins})(mux)
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

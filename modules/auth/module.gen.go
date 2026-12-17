@@ -34,7 +34,7 @@ func New(ctx context.Context, pool *pgxpool.Pool, ddl string) (*Module, error) {
 	s := store.New(pool)
 	return &Module{
 		store: s,
-		api:   api.NewWithConfig(s, runtimeCfg.Ceremony, runtimeCfg.WebAuthn, runtimeCfg.Issuer),
+		api:   api.NewWithConfig(s, runtimeCfg.Ceremony, runtimeCfg.WebAuthn, runtimeCfg.Issuer).WithCORSOrigins(runtimeCfg.CORSOrigins),
 	}, nil
 }
 

@@ -39,6 +39,15 @@ type RuntimeAuthConfig struct {
 	// auth_cors_origins/IROVEE_AUTH_CORS_ORIGINS is unset; wildcards are
 	// rejected by the CORS policy (never widened).
 	CORSOrigins []string
+	// Wave-5 provider and partner-participant configuration. Every group is
+	// optional; absent config leaves the corresponding adapter nil and
+	// dependent operations fail closed. Partially specified or malformed
+	// config fails closed at load.
+	BrandingAssets       RuntimeBrandingAssetStoreConfig
+	BrandingDNS          RuntimeBrandingDNSConfig
+	BrandingPublisher    RuntimeBrandingPublisherConfig
+	TenantDomainRegistry RuntimeTenantDomainRegistryConfig
+	PartnerParticipants  RuntimePartnerParticipantsConfig
 }
 
 // LoadRuntimeAuthConfig resolves auth runtime configuration env-over-file
@@ -92,7 +101,11 @@ func RuntimeAuthConfigFrom(file map[string]string) (RuntimeAuthConfig, error) {
 	if len(corsOrigins) == 0 {
 		corsOrigins = append([]string(nil), origins...)
 	}
-	return RuntimeAuthConfig{
+	providerCfg, err := loadRuntimeProviderConfig(file)
+	if err != nil {
+		return RuntimeAuthConfig{}, err
+	}
+	cfg := RuntimeAuthConfig{
 		Ceremony: ceremony.Config{
 			PasswordPepper: pepper,
 			TokenSecret:    tokenSecret,
@@ -108,9 +121,20 @@ func RuntimeAuthConfigFrom(file map[string]string) (RuntimeAuthConfig, error) {
 			TTL:           webauthnTTL,
 			TimeoutMs:     webauthnTimeoutMs,
 		},
-		Issuer:      strings.TrimRight(strings.TrimSpace(iconfig.Str(file, "IROVEE_AUTH_ISSUER", "auth_issuer", "")), "/"),
-		CORSOrigins: corsOrigins,
-	}, nil
+		Issuer:               strings.TrimRight(strings.TrimSpace(iconfig.Str(file, "IROVEE_AUTH_ISSUER", "auth_issuer", "")), "/"),
+		CORSOrigins:          corsOrigins,
+		BrandingAssets:       providerCfg.BrandingAssets,
+		BrandingDNS:          providerCfg.BrandingDNS,
+		BrandingPublisher:    providerCfg.BrandingPublisher,
+		TenantDomainRegistry: providerCfg.TenantDomainRegistry,
+		PartnerParticipants:  providerCfg.PartnerParticipants,
+	}
+	// Validate adapter configuration now (constructors perform no network
+	// I/O) so partially specified or malformed provider settings fail boot.
+	if _, err := BuildWave5MountOptions(cfg); err != nil {
+		return RuntimeAuthConfig{}, fmt.Errorf("auth config: %w", err)
+	}
+	return cfg, nil
 }
 
 func parseOriginList(raw string) []string {

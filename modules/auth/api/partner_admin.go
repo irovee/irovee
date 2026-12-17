@@ -26,6 +26,7 @@ type PartnerAdminHTTPOptions struct {
 	Ceremony      ceremony.Config
 	InviteBaseURL string
 	Now           func() time.Time
+	Audit         ceremony.PartnerLifecycleAuditHook
 }
 
 type partnerAdminHTTP struct {
@@ -43,6 +44,9 @@ func (h *Handler) MountPartnerAdmin(mux *http.ServeMux, opts PartnerAdminHTTPOpt
 	}
 	if opts.Now != nil {
 		svcOpts = append(svcOpts, ceremony.WithPartnerAdminClock(opts.Now))
+	}
+	if opts.Audit != nil {
+		svcOpts = append(svcOpts, ceremony.WithPartnerAdminAuditHook(opts.Audit))
 	}
 	svc, err := ceremony.NewPartnerAdminService(h.store, opts.Ceremony, svcOpts...)
 	if err != nil {

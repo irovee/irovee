@@ -9,6 +9,7 @@ package ceremony
 import (
 	"context"
 	"errors"
+	"github.com/irovee/irovee/modules/auth/internal/evidence/txctx"
 	"regexp"
 	"strings"
 	"time"
@@ -192,6 +193,7 @@ func (s *TenantOnboardingService) UpdateOrganization(ctx context.Context, input 
 	if err != nil {
 		return TenantOnboardingOrganization{}, err
 	}
+	ctx = txctx.WithTx(ctx, tx)
 	committed := false
 	defer func() {
 		if !committed {
@@ -253,6 +255,7 @@ func (s *TenantOnboardingService) UpdateLegalEntity(ctx context.Context, input T
 	if err != nil {
 		return TenantOnboardingLegalEntity{}, err
 	}
+	ctx = txctx.WithTx(ctx, tx)
 	committed := false
 	defer func() {
 		if !committed {
@@ -363,6 +366,7 @@ func (s *TenantOnboardingService) UpdateRegionalSettings(ctx context.Context, in
 	if err != nil {
 		return TenantOnboardingRegionalSettings{}, err
 	}
+	ctx = txctx.WithTx(ctx, tx)
 	committed := false
 	defer func() {
 		if !committed {

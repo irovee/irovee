@@ -20,6 +20,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"github.com/irovee/irovee/modules/auth/internal/evidence/txctx"
 	"net/url"
 	"strings"
 	"time"
@@ -320,6 +321,7 @@ func (s *PlatformAdminService) CreateInvite(ctx context.Context, principal Platf
 	if err != nil {
 		return PlatformAdminInvite{}, err
 	}
+	ctx = txctx.WithTx(ctx, tx)
 	committed := false
 	defer func() {
 		if !committed {
@@ -397,6 +399,7 @@ func (s *PlatformAdminService) AcceptInvite(ctx context.Context, actorID, token 
 	if err != nil {
 		return PlatformAdminMembership{}, err
 	}
+	ctx = txctx.WithTx(ctx, tx)
 	committed := false
 	defer func() {
 		if !committed {
@@ -469,6 +472,7 @@ func (s *PlatformAdminService) RevokeInvite(ctx context.Context, principal Platf
 	if err != nil {
 		return PlatformAdminInvite{}, err
 	}
+	ctx = txctx.WithTx(ctx, tx)
 	committed := false
 	defer func() {
 		if !committed {
@@ -522,6 +526,7 @@ func (s *PlatformAdminService) RevokeMembership(ctx context.Context, principal P
 	if err != nil {
 		return PlatformAdminMembership{}, err
 	}
+	ctx = txctx.WithTx(ctx, tx)
 	committed := false
 	defer func() {
 		if !committed {

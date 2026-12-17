@@ -4,6 +4,7 @@ package auth
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -31,10 +32,16 @@ func New(ctx context.Context, pool *pgxpool.Pool, ddl string) (*Module, error) {
 	if err != nil {
 		return nil, err
 	}
+	wave5Opts, err := BuildWave5MountOptions(runtimeCfg)
+	if err != nil {
+		return nil, fmt.Errorf("auth providers: %w", err)
+	}
 	s := store.New(pool)
 	return &Module{
 		store: s,
-		api:   api.NewWithConfig(s, runtimeCfg.Ceremony, runtimeCfg.WebAuthn, runtimeCfg.Issuer).WithCORSOrigins(runtimeCfg.CORSOrigins),
+		api: api.NewWithConfig(s, runtimeCfg.Ceremony, runtimeCfg.WebAuthn, runtimeCfg.Issuer).
+			WithCORSOrigins(runtimeCfg.CORSOrigins).
+			WithWave5MountOptions(wave5Opts),
 	}, nil
 }
 

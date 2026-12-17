@@ -17,6 +17,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/irovee/irovee/modules/auth/internal/evidence/txctx"
 	"net/url"
 	"strings"
 	"time"
@@ -265,6 +266,7 @@ func (s *TenantInviteService) Create(ctx context.Context, req TenantInviteCreate
 	if err != nil {
 		return TenantInvite{}, err
 	}
+	ctx = txctx.WithTx(ctx, tx)
 	committed := false
 	defer func() {
 		if !committed {
@@ -399,6 +401,7 @@ func (s *TenantInviteService) Accept(ctx context.Context, token string) (TenantI
 	if err != nil {
 		return TenantInviteAcceptResult{}, err
 	}
+	ctx = txctx.WithTx(ctx, tx)
 	committed := false
 	defer func() {
 		if !committed {
@@ -487,6 +490,7 @@ func (s *TenantInviteService) Revoke(ctx context.Context, inviteID, reason strin
 	if err != nil {
 		return TenantInvite{}, err
 	}
+	ctx = txctx.WithTx(ctx, tx)
 	committed := false
 	defer func() {
 		if !committed {

@@ -12,10 +12,60 @@ package api
 // missing authentication claims or unconfigured optional provider ports.
 
 import (
+	"context"
 	"net/http"
+	"sync"
 
 	"github.com/irovee/starter-base/httpx"
+
+	"github.com/irovee/irovee/modules/auth/internal/ceremony"
+	"github.com/irovee/irovee/modules/auth/internal/evidence"
 )
+
+// Wave5MountOptions carries concrete provider adapters and partner
+// participant clients wired into the wave-5 route mounts. Nil fields stay
+// fail-closed; the partner signup gateway defaults to the in-process seam when
+// nil.
+type Wave5MountOptions struct {
+	BrandingAssets       ceremony.BrandingAssetStore
+	BrandingResolver     ceremony.BrandingDNSResolver
+	BrandingPublisher    ceremony.BrandingPublisher
+	TenantDomainResolver ceremony.TenantDomainResolver
+	TenantDomainRegistry ceremony.TenantDomainRegistryPort
+	PartnerSignupGateway ceremony.PartnerSignupGateway
+	PartnerEntryNotifier ceremony.PartnerEntryNotifier
+	PartnerBilling       ceremony.PartnerBillingParticipant
+	PartnerSite          ceremony.PartnerSiteParticipant
+	PartnerControlPlane  ceremony.PartnerControlPlaneProvisioner
+}
+
+// wave5MountOptionsRegistry attaches resolved wave-5 options to a Handler
+// without changing the generated Handler struct. Handlers are created once at
+// boot and options are attached before Routes() is called.
+var wave5MountOptionsRegistry sync.Map // map[*Handler]Wave5MountOptions
+
+// WithWave5MountOptions attaches resolved provider/participant adapters to
+// this handler's wave-5 mounts. Nil adapters remain fail-closed. Safe to call
+// before Routes().
+func (h *Handler) WithWave5MountOptions(opts Wave5MountOptions) *Handler {
+	if h == nil {
+		return h
+	}
+	wave5MountOptionsRegistry.Store(h, opts)
+	return h
+}
+
+func (h *Handler) wave5MountOptions() Wave5MountOptions {
+	if h == nil {
+		return Wave5MountOptions{}
+	}
+	if raw, ok := wave5MountOptionsRegistry.Load(h); ok {
+		if opts, ok := raw.(Wave5MountOptions); ok {
+			return opts
+		}
+	}
+	return Wave5MountOptions{}
+}
 
 // WithCORSOrigins overrides the exact-match static CORS origins used by
 // Routes(). Origins are normalized by ceremony.CORSOriginPolicy; wildcards
@@ -27,6 +77,21 @@ func (h *Handler) WithCORSOrigins(origins []string) *Handler {
 	}
 	h.corsOrigins = append([]string(nil), origins...)
 	return h
+}
+
+// wave5AuditAdapters wires durable audit hooks only when the canonical
+// base.outbox schema has been provisioned (harness boot creates it). Without
+// it, hooks stay nil so minimal test schemas keep their existing behavior.
+func (h *Handler) wave5AuditAdapters() *evidence.Adapters {
+	if h == nil || h.store == nil || h.store.Pool() == nil {
+		return nil
+	}
+	var present bool
+	if err := h.store.Pool().QueryRow(context.Background(),
+		`SELECT to_regclass('base.outbox') IS NOT NULL`).Scan(&present); err != nil || !present {
+		return nil
+	}
+	return evidence.NewAdapters(h.store.Pool())
 }
 
 func wave5HasClaims(r *http.Request) bool {
@@ -42,11 +107,27 @@ func (h *Handler) mountWave5(mux *http.ServeMux) {
 	if h == nil || mux == nil {
 		return
 	}
+	opts := h.wave5MountOptions()
+	ev := h.wave5AuditAdapters()
+	var partnerHook ceremony.PartnerLifecycleAuditHook
+	var platformAdminAudit ceremony.PlatformAdminAuditHook
+	var tenantMemberAudit ceremony.TenantMemberAuditHook
+	var tenantInviteAudit ceremony.TenantInviteAuditHook
+	var tenantOnboardingAudit ceremony.TenantOnboardingAuditHook
+	if ev != nil {
+		partnerHook = ev.PartnerLifecycle
+		platformAdminAudit = ev.PlatformAdmin
+		tenantMemberAudit = ev.TenantMember
+		tenantInviteAudit = ev.TenantInvite
+		tenantOnboardingAudit = ev.TenantOnboarding
+	}
 
 	// Public partner entry and signup surface.
 	h.MountPartnerEntry(mux, PartnerEntryHTTPOptions{
 		Ceremony: h.ceremonyCfg,
 		Issuer:   h.issuer,
+		Notifier: opts.PartnerEntryNotifier,
+		Gateway:  opts.PartnerSignupGateway,
 	})
 
 	// Partner admin shares two exact paths with the generated list routes
@@ -62,6 +143,7 @@ func (h *Handler) mountWave5(mux *http.ServeMux) {
 	h.MountPartnerAdmin(adminMux, PartnerAdminHTTPOptions{
 		Ceremony:      h.ceremonyCfg,
 		InviteBaseURL: h.issuer,
+		Audit:         partnerHook,
 	})
 	mux.HandleFunc("/v1/partners", func(w http.ResponseWriter, r *http.Request) {
 		if wave5HasClaims(r) {
@@ -82,7 +164,12 @@ func (h *Handler) mountWave5(mux *http.ServeMux) {
 	mux.Handle("/v1/partner-admins/", adminMux)
 
 	// Partner onboarding drafts and internal customer continuity.
-	h.MountPartnerOnboarding(mux, PartnerOnboardingHTTPOptions{})
+	h.MountPartnerOnboarding(mux, PartnerOnboardingHTTPOptions{
+		AuditHook:    partnerHook,
+		Billing:      opts.PartnerBilling,
+		Site:         opts.PartnerSite,
+		ControlPlane: opts.PartnerControlPlane,
+	})
 	h.MountPartnerContinuity(mux, PartnerOnboardingHTTPOptions{})
 
 	// Platform admin shares /v1/platform-admin-invites with the generated
@@ -92,6 +179,7 @@ func (h *Handler) mountWave5(mux *http.ServeMux) {
 		Ceremony:      h.ceremonyCfg,
 		Issuer:        h.issuer,
 		InviteBaseURL: h.issuer,
+		Audit:         platformAdminAudit,
 	})
 	mux.HandleFunc("/v1/platform-admin-invites", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && !wave5HasClaims(r) {
@@ -106,19 +194,37 @@ func (h *Handler) mountWave5(mux *http.ServeMux) {
 
 	// Tenant members, invites, onboarding basics, support delegation,
 	// module entitlements, purge jobs, and tenant deletion requests.
-	h.MountTenantMember(mux, TenantMemberHTTPOptions{Ceremony: h.ceremonyCfg})
+	h.MountTenantMember(mux, TenantMemberHTTPOptions{Ceremony: h.ceremonyCfg, Audit: tenantMemberAudit})
 	h.MountTenantInvite(mux, TenantInviteHTTPOptions{
 		Ceremony:      h.ceremonyCfg,
 		Issuer:        h.issuer,
 		InviteBaseURL: h.issuer,
+		Audit:         tenantInviteAudit,
 	})
-	h.MountTenantOnboarding(mux, TenantOnboardingHTTPOptions{})
+	h.MountTenantOnboarding(mux, TenantOnboardingHTTPOptions{Audit: tenantOnboardingAudit})
+	h.MountEmailVerification(mux, EmailVerificationHandlerConfig{
+		Ceremony: h.ceremonyCfg, Notifier: NoopEmailVerificationNotifier(),
+	})
+	h.MountPasswordReset(mux, PasswordResetHandlerConfig{
+		Ceremony: h.ceremonyCfg, Notifier: NoopPasswordResetNotifier(),
+	})
+	h.MountMobileAuth(mux, MobileAuthHandlerConfig{
+		Ceremony: h.ceremonyCfg, Notifier: NoopMobileOTPNotifier(),
+	})
 	h.MountSupportDelegation(mux)
 	h.MountModuleEntitlement(mux)
 	h.MountModulePurge(mux)
 
-	// Branding and tenant-domain surfaces. Optional asset/DNS/publisher
-	// ports remain nil; dependent operations fail closed while routes mount.
-	h.MountBranding(mux, BrandingHTTPOptions{})
-	h.MountTenantDomain(mux, TenantDomainHTTPOptions{})
+	// Branding and tenant-domain surfaces. Optional asset/DNS/publisher and
+	// registry ports remain nil unless wired from resolved provider config;
+	// dependent operations fail closed while routes mount.
+	h.MountBranding(mux, BrandingHTTPOptions{
+		Assets:    opts.BrandingAssets,
+		Resolver:  opts.BrandingResolver,
+		Publisher: opts.BrandingPublisher,
+	})
+	h.MountTenantDomain(mux, TenantDomainHTTPOptions{
+		Resolver: opts.TenantDomainResolver,
+		Registry: opts.TenantDomainRegistry,
+	})
 }

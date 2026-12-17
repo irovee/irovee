@@ -12,6 +12,7 @@ package ceremony
 import (
 	"context"
 	"errors"
+	"github.com/irovee/irovee/modules/auth/internal/evidence/txctx"
 	"regexp"
 	"strings"
 	"time"
@@ -238,6 +239,7 @@ func (s *TenantMemberService) Add(ctx context.Context, accountID, role, reason s
 	if err != nil {
 		return TenantMember{}, err
 	}
+	ctx = txctx.WithTx(ctx, tx)
 	committed := false
 	defer func() {
 		if !committed {
@@ -279,6 +281,7 @@ func (s *TenantMemberService) ChangeRole(ctx context.Context, memberID, role, re
 	if err != nil {
 		return TenantMember{}, err
 	}
+	ctx = txctx.WithTx(ctx, tx)
 	committed := false
 	defer func() {
 		if !committed {
@@ -319,6 +322,7 @@ func (s *TenantMemberService) Suspend(ctx context.Context, memberID, reason stri
 	if err != nil {
 		return TenantMember{}, err
 	}
+	ctx = txctx.WithTx(ctx, tx)
 	committed := false
 	defer func() {
 		if !committed {
@@ -359,6 +363,7 @@ func (s *TenantMemberService) Remove(ctx context.Context, memberID, reason strin
 	if err != nil {
 		return TenantMember{}, err
 	}
+	ctx = txctx.WithTx(ctx, tx)
 	committed := false
 	defer func() {
 		if !committed {

@@ -47,16 +47,20 @@ func NewOAuth(s *store.Store, cfg ceremony.Config, issuer ...string) *OAuthHandl
 	return h
 }
 
-// MountOAuth registers wave-3a OAuth routes on mux.
+// MountOAuth registers wave-3a OAuth routes on mux at both the root
+// and /v1 prefixes so direct/legacy mounts and harness mounts that strip
+// the module name (/{name} -> "") reach the same handlers.
 func (h *OAuthHandler) MountOAuth(mux *http.ServeMux) {
-	mux.HandleFunc("/oauth/authorize", h.Authorize)
-	mux.HandleFunc("/oauth/token", h.Token)
-	mux.HandleFunc("/oauth/device/code", h.DeviceCode)
-	mux.HandleFunc("/oauth/device/activate", h.DeviceActivate)
-	mux.HandleFunc("/oauth/consent", h.Consent)
-	mux.HandleFunc("/oauth/consents", h.ConsentList)
-	mux.HandleFunc("/oauth/consents/", h.ConsentRevoke)
-	mux.HandleFunc("/csrf", h.CSRF)
+	for _, prefix := range []string{"", "/v1"} {
+		mux.HandleFunc(prefix+"/oauth/authorize", h.Authorize)
+		mux.HandleFunc(prefix+"/oauth/token", h.Token)
+		mux.HandleFunc(prefix+"/oauth/device/code", h.DeviceCode)
+		mux.HandleFunc(prefix+"/oauth/device/activate", h.DeviceActivate)
+		mux.HandleFunc(prefix+"/oauth/consent", h.Consent)
+		mux.HandleFunc(prefix+"/oauth/consents", h.ConsentList)
+		mux.HandleFunc(prefix+"/oauth/consents/", h.ConsentRevoke)
+		mux.HandleFunc(prefix+"/csrf", h.CSRF)
+	}
 }
 
 // MountWave3 is an alias for MountOAuth.
@@ -398,7 +402,16 @@ func (h *OAuthHandler) ConsentRevoke(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	rest := strings.TrimPrefix(r.URL.Path, "/oauth/consents/")
+	rest := r.URL.Path
+	switch {
+	case strings.HasPrefix(rest, "/v1/oauth/consents/"):
+		rest = strings.TrimPrefix(rest, "/v1/oauth/consents/")
+	case strings.HasPrefix(rest, "/oauth/consents/"):
+		rest = strings.TrimPrefix(rest, "/oauth/consents/")
+	default:
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
 	if !strings.HasSuffix(rest, "/revoke") {
 		w.WriteHeader(http.StatusNotFound)
 		return

@@ -494,3 +494,104 @@ func TestOAuthHTTPDeviceConsentAndCSRF(t *testing.T) {
 	}
 	_ = context.Background()
 }
+
+func TestOAuthHTTPV1AliasesAndHarnessPrefix(t *testing.T) {
+	_, st, clientID, cfg := oauthAPISetup(t)
+	h := api.NewOAuth(st, cfg, "https://auth.example.com")
+	mux := http.NewServeMux()
+	h.MountOAuth(mux)
+	harness := http.StripPrefix("/auth", mux)
+
+	unsupportedTokenForm := func() *strings.Reader {
+		form := url.Values{}
+		form.Set("grant_type", "password")
+		form.Set("client_id", clientID)
+		return strings.NewReader(form.Encode())
+	}
+
+	// Root, /v1, and harness-prefixed token routes all reach the handler.
+	for _, path := range []string{
+		"/oauth/token",
+		"/v1/oauth/token",
+		"/auth/v1/oauth/token",
+	} {
+		req := httptest.NewRequest(http.MethodPost, path, unsupportedTokenForm())
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		if strings.HasPrefix(path, "/auth/") {
+			harness.ServeHTTP(rec, req)
+		} else {
+			mux.ServeHTTP(rec, req)
+		}
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("POST %s = %d body=%s", path, rec.Code, rec.Body.String())
+		}
+		if body := decodeJSON(t, rec); body["error"] != "unsupported_grant_type" {
+			t.Fatalf("POST %s body = %#v", path, body)
+		}
+	}
+
+	// Every /v1 alias reaches its handler (no 404 fallback).
+	reachCases := []struct {
+		method string
+		path   string
+		status int
+	}{
+		{http.MethodGet, "/v1/oauth/authorize", http.StatusUnauthorized},
+		{http.MethodGet, "/v1/oauth/device/code", http.StatusMethodNotAllowed},
+		{http.MethodGet, "/v1/oauth/device/activate", http.StatusOK},
+		{http.MethodGet, "/v1/oauth/consent", http.StatusUnauthorized},
+		{http.MethodGet, "/v1/oauth/consents", http.StatusUnauthorized},
+		{http.MethodGet, "/v1/oauth/consents/not-a-path", http.StatusMethodNotAllowed},
+		{http.MethodGet, "/v1/csrf", http.StatusUnauthorized},
+	}
+	for _, tc := range reachCases {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != tc.status {
+			t.Fatalf("%s %s = %d want %d body=%s", tc.method, tc.path, rec.Code, tc.status, rec.Body.String())
+		}
+	}
+
+	// Harness-prefixed CSRF is reachable with authenticated context.
+	req := withClaims(httptest.NewRequest(http.MethodGet, "/auth/v1/csrf", nil), aoTenant, aoAcct)
+	rec := httptest.NewRecorder()
+	harness.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /auth/v1/csrf = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if body := decodeJSON(t, rec); body["csrf_token"] == "" {
+		t.Fatalf("csrf body = %#v", body)
+	}
+
+	// Create a consent grant, then revoke it through the harness prefix.
+	decisionRaw, _ := json.Marshal(map[string]any{
+		"client_id": clientID, "redirect_uri": "https://app.example.com/callback",
+		"scope": "email openid", "state": "state-v1", "decision": "accept",
+	})
+	req = httptest.NewRequest(http.MethodPost, "/v1/oauth/consent", strings.NewReader(string(decisionRaw)))
+	req.Header.Set("Content-Type", "application/json")
+	req = withClaims(req, aoTenant, aoAcct)
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /v1/oauth/consent = %d body=%s", rec.Code, rec.Body.String())
+	}
+	grantID, _ := decodeJSON(t, rec)["grant_id"].(string)
+	if grantID == "" {
+		t.Fatal("consent decision missing grant_id")
+	}
+	req = httptest.NewRequest(http.MethodPost, "/auth/v1/oauth/consents/"+grantID+"/revoke", strings.NewReader(`{"reason":"user_requested"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req = withClaims(req, aoTenant, aoAcct)
+	rec = httptest.NewRecorder()
+	harness.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /auth/v1/oauth/consents/{id}/revoke = %d body=%s", rec.Code, rec.Body.String())
+	}
+	revoked := decodeJSON(t, rec)
+	if revoked["id"] != grantID || revoked["status"] != "revoked" {
+		t.Fatalf("revoke body = %#v want id=%s", revoked, grantID)
+	}
+}

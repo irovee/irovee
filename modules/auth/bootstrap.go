@@ -48,6 +48,11 @@ type RuntimeAuthConfig struct {
 	BrandingPublisher    RuntimeBrandingPublisherConfig
 	TenantDomainRegistry RuntimeTenantDomainRegistryConfig
 	PartnerParticipants  RuntimePartnerParticipantsConfig
+	// Notifier is the production notification gateway configuration for
+	// email-verification, password-reset, and mobile-OTP delivery. Complete
+	// absence keeps the no-op route defaults; any configured key requires a
+	// complete SMTP + webhook gateway and malformed/partial config fails load.
+	Notifier RuntimeNotifierConfig
 }
 
 // LoadRuntimeAuthConfig resolves auth runtime configuration env-over-file
@@ -105,6 +110,10 @@ func RuntimeAuthConfigFrom(file map[string]string) (RuntimeAuthConfig, error) {
 	if err != nil {
 		return RuntimeAuthConfig{}, err
 	}
+	notifierCfg, err := loadRuntimeNotifierConfig(file)
+	if err != nil {
+		return RuntimeAuthConfig{}, err
+	}
 	cfg := RuntimeAuthConfig{
 		Ceremony: ceremony.Config{
 			PasswordPepper: pepper,
@@ -128,6 +137,7 @@ func RuntimeAuthConfigFrom(file map[string]string) (RuntimeAuthConfig, error) {
 		BrandingPublisher:    providerCfg.BrandingPublisher,
 		TenantDomainRegistry: providerCfg.TenantDomainRegistry,
 		PartnerParticipants:  providerCfg.PartnerParticipants,
+		Notifier:             notifierCfg,
 	}
 	// Validate adapter configuration now (constructors perform no network
 	// I/O) so partially specified or malformed provider settings fail boot.

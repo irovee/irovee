@@ -24,6 +24,7 @@ import (
 	authmod "github.com/irovee/irovee/modules/auth"
 	"github.com/irovee/irovee/modules/auth/api"
 	"github.com/irovee/irovee/modules/auth/internal/ceremony"
+	"github.com/irovee/irovee/modules/auth/internal/notifier"
 	"github.com/irovee/irovee/modules/auth/internal/partneradapters"
 	"github.com/irovee/irovee/modules/auth/store"
 )
@@ -359,6 +360,12 @@ var providerConfigEnvKeys = []string{
 	"IROVEE_PARTNER_SIGNUP_BASE_URL", "IROVEE_PARTNER_SIGNUP_TOKEN", "IROVEE_PARTNER_SIGNUP_TIMEOUT",
 	"IROVEE_PARTNER_BILLING_BASE_URL", "IROVEE_PARTNER_BILLING_TOKEN", "IROVEE_PARTNER_BILLING_TIMEOUT",
 	"IROVEE_PARTNER_SITE_BASE_URL", "IROVEE_PARTNER_SITE_TOKEN", "IROVEE_PARTNER_SITE_TIMEOUT",
+	"IROVEE_AUTH_SMTP_HOST", "IROVEE_AUTH_SMTP_PORT", "IROVEE_AUTH_SMTP_FROM",
+	"IROVEE_AUTH_SMTP_USERNAME", "IROVEE_AUTH_SMTP_PASSWORD", "IROVEE_AUTH_SMTP_TLS_MODE",
+	"IROVEE_AUTH_SMTP_TLS_SERVER_NAME", "IROVEE_AUTH_SMTP_TIMEOUT", "IROVEE_AUTH_PASSWORD_RESET_URL",
+	"IROVEE_AUTH_NOTIFIER_WEBHOOK_BASE_URL", "IROVEE_AUTH_NOTIFIER_WEBHOOK_TOKEN",
+	"IROVEE_AUTH_NOTIFIER_SMS_WEBHOOK_BASE_URL", "IROVEE_AUTH_NOTIFIER_SMS_WEBHOOK_TOKEN",
+	"AUTH_NOTIFICATION_BASE_URL", "AUTH_NOTIFICATION_SERVICE_TOKEN", "AUTH_PASSWORD_RESET_URL",
 }
 
 func clearProviderConfigEnv(t *testing.T) {
@@ -766,5 +773,126 @@ func TestWave5MountPartnerSignupGatewaySelection(t *testing.T) {
 	}
 	if hits != 1 || gotAuth != "Bearer signup-token" || gotPartnerRef != paPartner {
 		t.Fatalf("http gateway request mismatch hits=%d auth=%q partner_ref=%q", hits, gotAuth, gotPartnerRef)
+	}
+}
+
+func TestWave5MountNotifierOptionsFallbackAndConfiguredWiring(t *testing.T) {
+	clearProviderConfigEnv(t)
+	for _, key := range []string{
+		"IROVEE_AUTH_TOKEN_SECRET", "IROVEE_AUTH_PEPPER", "IROVEE_BOOTSTRAP_PEPPER",
+	} {
+		t.Setenv(key, "")
+	}
+
+	// Unconfigured runtime config leaves notifier options nil so the route
+	// mounts keep their no-op defaults.
+	cfg, err := authmod.RuntimeAuthConfigFrom(map[string]string{})
+	if err != nil {
+		t.Fatalf("empty runtime config: %v", err)
+	}
+	opts, err := authmod.BuildWave5MountOptions(cfg)
+	if err != nil {
+		t.Fatalf("build empty wave5 options: %v", err)
+	}
+	if opts.EmailVerificationNotifier != nil || opts.PasswordResetNotifier != nil || opts.MobileOTPNotifier != nil {
+		t.Fatalf("unconfigured notifier options must stay nil: %+v", opts)
+	}
+
+	// Complete canonical env configuration builds the shared gateway into all
+	// three notifier option fields and routes still mount.
+	for key, value := range map[string]string{
+		"IROVEE_AUTH_SMTP_HOST":                     "smtp.example.test",
+		"IROVEE_AUTH_SMTP_PORT":                     "587",
+		"IROVEE_AUTH_SMTP_FROM":                     "Auth <auth@example.test>",
+		"IROVEE_AUTH_SMTP_TLS_MODE":                 "starttls",
+		"IROVEE_AUTH_SMTP_TIMEOUT":                  "2s",
+		"IROVEE_AUTH_PASSWORD_RESET_URL":            "https://app.example.test/reset-password",
+		"IROVEE_AUTH_NOTIFIER_WEBHOOK_BASE_URL":     "https://notify.example.test",
+		"IROVEE_AUTH_NOTIFIER_WEBHOOK_TOKEN":        "configured-webhook-token",
+		"IROVEE_AUTH_NOTIFIER_SMS_WEBHOOK_BASE_URL": "https://sms.example.test",
+		"IROVEE_AUTH_NOTIFIER_SMS_WEBHOOK_TOKEN":    "configured-sms-token",
+	} {
+		t.Setenv(key, value)
+	}
+	cfg, err = authmod.RuntimeAuthConfigFrom(map[string]string{})
+	if err != nil {
+		t.Fatalf("configured notifier runtime config: %v", err)
+	}
+	opts, err = authmod.BuildWave5MountOptions(cfg)
+	if err != nil {
+		t.Fatalf("build configured wave5 options: %v", err)
+	}
+	gateway, ok := opts.EmailVerificationNotifier.(*notifier.Gateway)
+	if !ok || gateway == nil {
+		t.Fatalf("configured email verification notifier = %T", opts.EmailVerificationNotifier)
+	}
+	if passwordGateway, ok := opts.PasswordResetNotifier.(*notifier.Gateway); !ok || passwordGateway != gateway {
+		t.Fatalf("configured password reset notifier = %T", opts.PasswordResetNotifier)
+	}
+	if mobileGateway, ok := opts.MobileOTPNotifier.(*notifier.Gateway); !ok || mobileGateway != gateway {
+		t.Fatalf("configured mobile OTP notifier = %T", opts.MobileOTPNotifier)
+	}
+
+	pool := routeMountPool(t)
+	st := store.New(pool)
+	routes := api.NewWithConfig(st, cfg.Ceremony, cfg.WebAuthn, cfg.Issuer).WithWave5MountOptions(opts).Routes()
+	rec := wave5Serve(routes, http.MethodPost, "/v1/email-verifications/resend-for-host", `{"email":"person@example.test"}`)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("configured notifier route without claims = %d body=%s, want 401", rec.Code, rec.Body.String())
+	}
+
+	// Injected recorder options prove mountWave5 passes the configured
+	// notifier instances to email verification, password reset, and mobile OTP.
+	clearProviderConfigEnv(t)
+	ctx, flowPool, flowStore := flowAPISetup(t)
+	flowSeedEmail(t, ctx, flowPool, flowAccount, "verify@example.test", "pending")
+	flowSeedEmail(t, ctx, flowPool, flowAccount, "reset@example.test", "verified")
+	flowSeedPhone(t, ctx, flowPool, flowAccount, flowPhone, "verified")
+	recorder := notifier.NewRecorder()
+	flowCfg := ceremony.Config{PasswordPepper: "pepper", TokenSecret: flowSecret}
+	flowRoutes := api.NewWithConfig(flowStore, flowCfg, ceremony.WebAuthnConfig{}).
+		WithWave5MountOptions(api.Wave5MountOptions{
+			EmailVerificationNotifier: recorder,
+			PasswordResetNotifier:     recorder,
+			MobileOTPNotifier:         recorder,
+		}).Routes()
+	serve := func(req *http.Request) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		flowRoutes.ServeHTTP(rec, req)
+		return rec
+	}
+
+	req := flowClaims(httptest.NewRequest(http.MethodPost, "/v1/email-verifications/resend-for-host",
+		strings.NewReader(`{"email":"verify@example.test"}`)), flowAccount)
+	req.Header.Set("Content-Type", "application/json")
+	rec = serve(req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("wired email verification resend = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if recorder.LastEmailVerification().Code == "" {
+		t.Fatal("configured email verification notifier was not invoked")
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/v1/password-resets/request-for-host",
+		strings.NewReader(`{"email":"reset@example.test"}`))
+	req.Host = "app.example.test"
+	req.Header.Set("Content-Type", "application/json")
+	rec = serve(req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("wired password reset request = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if recorder.LastPasswordReset().Token == "" {
+		t.Fatal("configured password reset notifier was not invoked")
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/v1/oauth/mobile/request-code",
+		strings.NewReader(`{"phone":"`+flowPhone+`"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec = serve(req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("wired mobile OTP request = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if recorder.LastMobileOTP().Code == "" {
+		t.Fatal("configured mobile OTP notifier was not invoked")
 	}
 }

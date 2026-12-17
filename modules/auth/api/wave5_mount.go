@@ -20,6 +20,7 @@ import (
 
 	"github.com/irovee/irovee/modules/auth/internal/ceremony"
 	"github.com/irovee/irovee/modules/auth/internal/evidence"
+	"github.com/irovee/irovee/modules/auth/internal/notifier"
 )
 
 // Wave5MountOptions carries concrete provider adapters and partner
@@ -37,6 +38,12 @@ type Wave5MountOptions struct {
 	PartnerBilling       ceremony.PartnerBillingParticipant
 	PartnerSite          ceremony.PartnerSiteParticipant
 	PartnerControlPlane  ceremony.PartnerControlPlaneProvisioner
+
+	// Production notification adapters built from the notifier gateway.
+	// Nil fields keep the route mounts on their no-op defaults.
+	EmailVerificationNotifier notifier.EmailVerificationNotifier
+	PasswordResetNotifier     notifier.PasswordResetNotifier
+	MobileOTPNotifier         notifier.MobileOTPNotifier
 }
 
 // wave5MountOptionsRegistry attaches resolved wave-5 options to a Handler
@@ -202,14 +209,26 @@ func (h *Handler) mountWave5(mux *http.ServeMux) {
 		Audit:         tenantInviteAudit,
 	})
 	h.MountTenantOnboarding(mux, TenantOnboardingHTTPOptions{Audit: tenantOnboardingAudit})
+	emailVerificationNotifier := opts.EmailVerificationNotifier
+	if emailVerificationNotifier == nil {
+		emailVerificationNotifier = NoopEmailVerificationNotifier()
+	}
+	passwordResetNotifier := opts.PasswordResetNotifier
+	if passwordResetNotifier == nil {
+		passwordResetNotifier = NoopPasswordResetNotifier()
+	}
+	mobileOTPNotifier := opts.MobileOTPNotifier
+	if mobileOTPNotifier == nil {
+		mobileOTPNotifier = NoopMobileOTPNotifier()
+	}
 	h.MountEmailVerification(mux, EmailVerificationHandlerConfig{
-		Ceremony: h.ceremonyCfg, Notifier: NoopEmailVerificationNotifier(),
+		Ceremony: h.ceremonyCfg, Notifier: emailVerificationNotifier,
 	})
 	h.MountPasswordReset(mux, PasswordResetHandlerConfig{
-		Ceremony: h.ceremonyCfg, Notifier: NoopPasswordResetNotifier(),
+		Ceremony: h.ceremonyCfg, Notifier: passwordResetNotifier,
 	})
 	h.MountMobileAuth(mux, MobileAuthHandlerConfig{
-		Ceremony: h.ceremonyCfg, Notifier: NoopMobileOTPNotifier(),
+		Ceremony: h.ceremonyCfg, Notifier: mobileOTPNotifier,
 	})
 	h.MountSupportDelegation(mux)
 	h.MountModuleEntitlement(mux)

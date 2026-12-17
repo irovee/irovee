@@ -598,5 +598,15 @@ func BuildWave5MountOptions(cfg RuntimeAuthConfig) (api.Wave5MountOptions, error
 		opts.PartnerSite = site
 	}
 
+	if cfg.Notifier.Enabled || cfg.Notifier.hasAny() {
+		gateway, err := buildNotifierGateway(cfg.Notifier)
+		if err != nil {
+			return api.Wave5MountOptions{}, fmt.Errorf("auth wave5 notifier gateway: %w", err)
+		}
+		opts.EmailVerificationNotifier = gateway
+		opts.PasswordResetNotifier = gateway
+		opts.MobileOTPNotifier = gateway
+	}
+
 	return opts, nil
 }

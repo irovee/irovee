@@ -1,11 +1,29 @@
 // Package notifier defines the outbound notification port for Auth
 // email-verification, password-reset, and mobile-OTP ceremonies.
 //
-// Runtime never sends real email/SMS from this package: it exposes a
-// no-op implementation, an in-memory recorder for tests, and a strict
+// It exposes a no-op implementation, an in-memory recorder for tests, a
+// production SMTP sender for verification/reset email (smtp.go), a strict
 // webhook client that posts a documented JSON payload to an internal
-// notification gateway. Empty/malformed webhook configuration fails
-// closed at construction.
+// notification gateway (webhook.go), and a routing gateway (gateway.go) that
+// fans verification/reset out to SMTP email plus the email webhook and routes
+// mobile OTP to the SMS webhook. Constructors perform no network I/O; empty or
+// malformed configuration fails closed.
+//
+// Production environment keys (see smtp.go and gateway.go for full docs):
+//
+//	IROVEE_AUTH_SMTP_HOST              required SMTP host
+//	IROVEE_AUTH_SMTP_PORT              SMTP port (default 587)
+//	IROVEE_AUTH_SMTP_FROM              required RFC 5322 From address
+//	IROVEE_AUTH_SMTP_USERNAME          optional SMTP AUTH username
+//	IROVEE_AUTH_SMTP_PASSWORD          optional SMTP AUTH password (paired with username)
+//	IROVEE_AUTH_SMTP_TLS_MODE          none | starttls | implicit (default starttls)
+//	IROVEE_AUTH_SMTP_TLS_SERVER_NAME   optional TLS server name override
+//	IROVEE_AUTH_SMTP_TIMEOUT           positive duration (default 10s)
+//	IROVEE_AUTH_PASSWORD_RESET_URL     optional reset link base URL
+//	IROVEE_AUTH_NOTIFIER_WEBHOOK_BASE_URL   required notification webhook base URL
+//	IROVEE_AUTH_NOTIFIER_WEBHOOK_TOKEN      required notification webhook service token
+//	IROVEE_AUTH_NOTIFIER_SMS_WEBHOOK_BASE_URL optional dedicated SMS webhook base URL
+//	IROVEE_AUTH_NOTIFIER_SMS_WEBHOOK_TOKEN    optional dedicated SMS webhook token
 package notifier
 
 import (

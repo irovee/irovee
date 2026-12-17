@@ -162,7 +162,11 @@ func passwordResetKey(event PasswordReset) string {
 }
 
 func (w *Webhook) buildResetLink(event PasswordReset) (string, error) {
-	base := w.resetURL
+	return buildResetLink(w.resetURL, event)
+}
+
+func buildResetLink(configuredURL string, event PasswordReset) (string, error) {
+	base := configuredURL
 	if event.RecoveryHost != "" {
 		if strings.ContainsAny(event.RecoveryHost, "/:@?#\\") {
 			return "", errors.New("notifier: invalid recovery host")

@@ -246,4 +246,6 @@ func (h *Handler) mountWave5(mux *http.ServeMux) {
 		Resolver: opts.TenantDomainResolver,
 		Registry: opts.TenantDomainRegistry,
 	})
+	h.MountFederation(mux)
+	h.MountIdentityConnection(mux)
 }

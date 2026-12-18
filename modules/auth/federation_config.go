@@ -22,9 +22,14 @@ package auth
 //	IROVEE_AUTH_FEDERATION_JWKS_URI / auth_federation_jwks_uri
 //	IROVEE_AUTH_FEDERATION_CLIENT_ID / auth_federation_client_id
 //	IROVEE_AUTH_FEDERATION_CLIENT_SECRET / auth_federation_client_secret
+//	IROVEE_FEDERATION_SECRETS_DIR / federation_secrets_dir
+//	IROVEE_FEDERATION_VAULT_BASE_URL / federation_vault_base_url
+//	IROVEE_FEDERATION_VAULT_TOKEN / federation_vault_token
+//	IROVEE_FEDERATION_VAULT_TIMEOUT / federation_vault_timeout
+//	IROVEE_FEDERATION_VAULT_MAX_RESPONSE_BYTES / federation_vault_max_response_bytes
 //
 // Construction performs no network I/O. Error messages name keys and never
-// include configured secret values.
+// include configured secret values or tokens.
 
 import (
 	"fmt"
@@ -46,6 +51,11 @@ const (
 	EnvAuthFederationJWKSURI              = "IROVEE_AUTH_FEDERATION_JWKS_URI"
 	EnvAuthFederationClientID             = "IROVEE_AUTH_FEDERATION_CLIENT_ID"
 	EnvAuthFederationClientSecret         = "IROVEE_AUTH_FEDERATION_CLIENT_SECRET"
+	EnvFederationSecretsDir               = "IROVEE_FEDERATION_SECRETS_DIR"
+	EnvFederationVaultBaseURL             = "IROVEE_FEDERATION_VAULT_BASE_URL"
+	EnvFederationVaultToken               = "IROVEE_FEDERATION_VAULT_TOKEN"
+	EnvFederationVaultTimeout             = "IROVEE_FEDERATION_VAULT_TIMEOUT"
+	EnvFederationVaultMaxResponseBytes    = "IROVEE_FEDERATION_VAULT_MAX_RESPONSE_BYTES"
 
 	fileAuthFederationTimeout              = "auth_federation_timeout"
 	fileAuthFederationMaxResponseBytes     = "auth_federation_max_response_bytes"
@@ -56,6 +66,11 @@ const (
 	fileAuthFederationJWKSURI              = "auth_federation_jwks_uri"
 	fileAuthFederationClientID             = "auth_federation_client_id"
 	fileAuthFederationClientSecret         = "auth_federation_client_secret"
+	fileFederationSecretsDir               = "federation_secrets_dir"
+	fileFederationVaultBaseURL             = "federation_vault_base_url"
+	fileFederationVaultToken               = "federation_vault_token"
+	fileFederationVaultTimeout             = "federation_vault_timeout"
+	fileFederationVaultMaxResponseBytes    = "federation_vault_max_response_bytes"
 )
 
 // RuntimeFederationConfig is the resolved federation/provider default
@@ -71,17 +86,27 @@ type RuntimeFederationConfig struct {
 	JWKSURI              string
 	ClientID             string
 	ClientSecret         string
+	// Additional identity_connections.secret_ref backends. SecretsDir enables
+	// file:<path> refs under an allowlisted root; VaultBaseURL/VaultToken
+	// enable strict remote vault:/http: refs. VaultToken is never printed.
+	SecretsDir            string
+	VaultBaseURL          string
+	VaultToken            string
+	VaultTimeout          time.Duration
+	VaultMaxResponseBytes int64
 }
 
 // DefaultRuntimeFederationConfig returns the fail-closed defaults used when
 // federation keys are configured without explicit overrides.
 func DefaultRuntimeFederationConfig() RuntimeFederationConfig {
 	return RuntimeFederationConfig{
-		Timeout:              ceremony.DefaultFederationProviderTimeout,
-		MaxResponseBytes:     ceremony.DefaultFederationProviderMaxBytes,
-		JWKSCacheTTL:         ceremony.DefaultFederationJWKSCacheTTL,
-		IDTokenClockSkew:     ceremony.DefaultFederationIDTokenClockSkew,
-		RequireVerifiedEmail: true,
+		Timeout:               ceremony.DefaultFederationProviderTimeout,
+		MaxResponseBytes:      ceremony.DefaultFederationProviderMaxBytes,
+		JWKSCacheTTL:          ceremony.DefaultFederationJWKSCacheTTL,
+		IDTokenClockSkew:      ceremony.DefaultFederationIDTokenClockSkew,
+		RequireVerifiedEmail:  true,
+		VaultTimeout:          DefaultFederationSecretVaultTimeout,
+		VaultMaxResponseBytes: DefaultFederationSecretVaultMaxResponseBytes,
 	}
 }
 
@@ -114,6 +139,11 @@ var federationConfigKeys = []federationConfigKey{
 	{EnvAuthFederationJWKSURI, fileAuthFederationJWKSURI},
 	{EnvAuthFederationClientID, fileAuthFederationClientID},
 	{EnvAuthFederationClientSecret, fileAuthFederationClientSecret},
+	{EnvFederationSecretsDir, fileFederationSecretsDir},
+	{EnvFederationVaultBaseURL, fileFederationVaultBaseURL},
+	{EnvFederationVaultToken, fileFederationVaultToken},
+	{EnvFederationVaultTimeout, fileFederationVaultTimeout},
+	{EnvFederationVaultMaxResponseBytes, fileFederationVaultMaxResponseBytes},
 }
 
 // RuntimeFederationConfigFrom resolves federation runtime configuration using
@@ -228,6 +258,62 @@ func RuntimeFederationConfigFromLookup(file map[string]string, lookup func(strin
 		cfg.ClientSecret = raw
 	}
 
+	if raw := get(EnvFederationSecretsDir, fileFederationSecretsDir); raw != "" {
+		if strings.ContainsRune(raw, 0) {
+			return RuntimeFederationConfig{}, fmt.Errorf("auth config: %s (%s) is invalid", fileFederationSecretsDir, EnvFederationSecretsDir)
+		}
+		cfg.SecretsDir = raw
+	}
+
+	vaultBaseURL := get(EnvFederationVaultBaseURL, fileFederationVaultBaseURL)
+	vaultToken := get(EnvFederationVaultToken, fileFederationVaultToken)
+	vaultTimeoutRaw := get(EnvFederationVaultTimeout, fileFederationVaultTimeout)
+	vaultMaxBytesRaw := get(EnvFederationVaultMaxResponseBytes, fileFederationVaultMaxResponseBytes)
+	if vaultBaseURL != "" || vaultToken != "" || vaultTimeoutRaw != "" || vaultMaxBytesRaw != "" {
+		if vaultBaseURL == "" {
+			return RuntimeFederationConfig{}, fmt.Errorf("auth config: %s (%s) is required when federation vault secret settings are configured",
+				fileFederationVaultBaseURL, EnvFederationVaultBaseURL)
+		}
+		if vaultToken == "" {
+			return RuntimeFederationConfig{}, fmt.Errorf("auth config: %s (%s) is required when federation vault secret settings are configured",
+				fileFederationVaultToken, EnvFederationVaultToken)
+		}
+		if _, err := validateFederationVaultBaseURL(vaultBaseURL); err != nil {
+			return RuntimeFederationConfig{}, fmt.Errorf("auth config: %s (%s) is invalid",
+				fileFederationVaultBaseURL, EnvFederationVaultBaseURL)
+		}
+		if invalidTokenChars(vaultToken) {
+			return RuntimeFederationConfig{}, fmt.Errorf("auth config: %s (%s) is invalid",
+				fileFederationVaultToken, EnvFederationVaultToken)
+		}
+		cfg.VaultBaseURL = vaultBaseURL
+		cfg.VaultToken = vaultToken
+		if vaultTimeoutRaw != "" {
+			d, err := time.ParseDuration(vaultTimeoutRaw)
+			if err != nil {
+				return RuntimeFederationConfig{}, fmt.Errorf("auth config: %s (%s) must be a duration",
+					fileFederationVaultTimeout, EnvFederationVaultTimeout)
+			}
+			if d <= 0 || d > MaxFederationSecretVaultTimeout {
+				return RuntimeFederationConfig{}, fmt.Errorf("auth config: %s (%s) must be greater than 0 and at most %s",
+					fileFederationVaultTimeout, EnvFederationVaultTimeout, MaxFederationSecretVaultTimeout)
+			}
+			cfg.VaultTimeout = d
+		}
+		if vaultMaxBytesRaw != "" {
+			n, err := strconv.ParseInt(vaultMaxBytesRaw, 10, 64)
+			if err != nil {
+				return RuntimeFederationConfig{}, fmt.Errorf("auth config: %s (%s) must be an integer",
+					fileFederationVaultMaxResponseBytes, EnvFederationVaultMaxResponseBytes)
+			}
+			if n <= 0 || n > MaxFederationSecretVaultMaxResponseBytes {
+				return RuntimeFederationConfig{}, fmt.Errorf("auth config: %s (%s) must be greater than 0 and at most %d",
+					fileFederationVaultMaxResponseBytes, EnvFederationVaultMaxResponseBytes, MaxFederationSecretVaultMaxResponseBytes)
+			}
+			cfg.VaultMaxResponseBytes = n
+		}
+	}
+
 	normalized, err := normalizeRuntimeFederationConfig(cfg)
 	if err != nil {
 		return RuntimeFederationConfig{}, err
@@ -252,6 +338,9 @@ func normalizeRuntimeFederationConfig(cfg RuntimeFederationConfig) (RuntimeFeder
 	cfg.JWKSURI = strings.TrimSpace(cfg.JWKSURI)
 	cfg.ClientID = strings.TrimSpace(cfg.ClientID)
 	cfg.ClientSecret = strings.TrimSpace(cfg.ClientSecret)
+	cfg.SecretsDir = strings.TrimSpace(cfg.SecretsDir)
+	cfg.VaultBaseURL = strings.TrimSpace(cfg.VaultBaseURL)
+	cfg.VaultToken = strings.TrimSpace(cfg.VaultToken)
 
 	if cfg.Timeout < 0 {
 		return RuntimeFederationConfig{}, fmt.Errorf("auth config: %s (%s) must not be negative", fileAuthFederationTimeout, EnvAuthFederationTimeout)
@@ -317,6 +406,43 @@ func normalizeRuntimeFederationConfig(cfg RuntimeFederationConfig) (RuntimeFeder
 		return RuntimeFederationConfig{}, fmt.Errorf("auth config: %s (%s) is required when %s (%s) is configured",
 			fileAuthFederationClientID, EnvAuthFederationClientID,
 			fileAuthFederationClientSecret, EnvAuthFederationClientSecret)
+	}
+	if strings.ContainsRune(cfg.SecretsDir, 0) {
+		return RuntimeFederationConfig{}, fmt.Errorf("auth config: %s (%s) is invalid", fileFederationSecretsDir, EnvFederationSecretsDir)
+	}
+	if cfg.VaultTimeout < 0 {
+		return RuntimeFederationConfig{}, fmt.Errorf("auth config: %s (%s) must not be negative", fileFederationVaultTimeout, EnvFederationVaultTimeout)
+	}
+	if cfg.VaultTimeout == 0 {
+		cfg.VaultTimeout = DefaultFederationSecretVaultTimeout
+	}
+	if cfg.VaultTimeout > MaxFederationSecretVaultTimeout {
+		return RuntimeFederationConfig{}, fmt.Errorf("auth config: %s (%s) exceeds bound", fileFederationVaultTimeout, EnvFederationVaultTimeout)
+	}
+	if cfg.VaultMaxResponseBytes < 0 {
+		return RuntimeFederationConfig{}, fmt.Errorf("auth config: %s (%s) must not be negative", fileFederationVaultMaxResponseBytes, EnvFederationVaultMaxResponseBytes)
+	}
+	if cfg.VaultMaxResponseBytes == 0 {
+		cfg.VaultMaxResponseBytes = DefaultFederationSecretVaultMaxResponseBytes
+	}
+	if cfg.VaultMaxResponseBytes > MaxFederationSecretVaultMaxResponseBytes {
+		return RuntimeFederationConfig{}, fmt.Errorf("auth config: %s (%s) exceeds bound", fileFederationVaultMaxResponseBytes, EnvFederationVaultMaxResponseBytes)
+	}
+	if cfg.VaultBaseURL != "" || cfg.VaultToken != "" {
+		if cfg.VaultBaseURL == "" {
+			return RuntimeFederationConfig{}, fmt.Errorf("auth config: %s (%s) is required when federation vault secret settings are configured",
+				fileFederationVaultBaseURL, EnvFederationVaultBaseURL)
+		}
+		if cfg.VaultToken == "" {
+			return RuntimeFederationConfig{}, fmt.Errorf("auth config: %s (%s) is required when federation vault secret settings are configured",
+				fileFederationVaultToken, EnvFederationVaultToken)
+		}
+		if _, err := validateFederationVaultBaseURL(cfg.VaultBaseURL); err != nil {
+			return RuntimeFederationConfig{}, fmt.Errorf("auth config: %s (%s) is invalid", fileFederationVaultBaseURL, EnvFederationVaultBaseURL)
+		}
+		if invalidTokenChars(cfg.VaultToken) {
+			return RuntimeFederationConfig{}, fmt.Errorf("auth config: %s (%s) is invalid", fileFederationVaultToken, EnvFederationVaultToken)
+		}
 	}
 	return cfg, nil
 }

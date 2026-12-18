@@ -627,7 +627,17 @@ func BuildWave5MountOptions(cfg RuntimeAuthConfig) (api.Wave5MountOptions, error
 		if err != nil {
 			return api.Wave5MountOptions{}, fmt.Errorf("auth wave5 federation provider: %w", err)
 		}
-		secretResolver := ceremony.NewEnvFederationSecretResolver(os.LookupEnv)
+		secretResolver, err := NewFederationSecretResolver(FederationSecretResolverConfig{
+			EnvLookup:             os.LookupEnv,
+			FileRoot:              federationCfg.SecretsDir,
+			VaultBaseURL:          federationCfg.VaultBaseURL,
+			VaultToken:            federationCfg.VaultToken,
+			VaultTimeout:          federationCfg.VaultTimeout,
+			VaultMaxResponseBytes: federationCfg.VaultMaxResponseBytes,
+		})
+		if err != nil {
+			return api.Wave5MountOptions{}, fmt.Errorf("auth wave5 federation secret resolver: %w", err)
+		}
 		identityResolver, err := ceremony.NewIdentityConnectionProviderResolver(ceremony.IdentityConnectionProviderResolverConfig{
 			MetadataURL:    federationCfg.MetadataURL,
 			JWKSURI:        federationCfg.JWKSURI,

@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -40,13 +41,15 @@ func DSN(t *testing.T) string {
 	return dsn
 }
 
+var isolatedDBCounter atomic.Uint64
+
 // IsolatedDSN creates a fresh database per test from the base DSN,
 // eliminating cross-package pollution when `go test ./...` runs
 // packages in parallel. The database is dropped on cleanup.
 func IsolatedDSN(t *testing.T) string {
 	t.Helper()
 	base := DSN(t)
-	name := fmt.Sprintf("irovee_t_%d", time.Now().UnixNano()%100000000)
+	name := fmt.Sprintf("irovee_t_%d_%d_%d", os.Getpid(), time.Now().UnixNano()%100000000, isolatedDBCounter.Add(1))
 	admin := replaceDBName(t, base, "postgres")
 	pool, err := pgxpool.New(context.Background(), admin)
 	if err != nil {

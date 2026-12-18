@@ -44,6 +44,14 @@ type Wave5MountOptions struct {
 	EmailVerificationNotifier notifier.EmailVerificationNotifier
 	PasswordResetNotifier     notifier.PasswordResetNotifier
 	MobileOTPNotifier         notifier.MobileOTPNotifier
+
+	// Optional federation provider defaults and identity-connection resolvers
+	// built from resolved runtime config. Nil fields keep MountFederation on
+	// its default provider client and fail-closed identity-connection path.
+	FederationProvider                 ceremony.FederationProviderPort
+	FederationIdentityProviderResolver ceremony.FederationIdentityProviderResolver
+	FederationSecretResolver           ceremony.FederationSecretResolver
+	FederationRequireVerifiedEmail     *bool
 }
 
 // wave5MountOptionsRegistry attaches resolved wave-5 options to a Handler
@@ -249,6 +257,12 @@ func (h *Handler) mountWave5(mux *http.ServeMux) {
 	// Federation login/start/callback are protocol-public ceremony routes;
 	// provider and identity connection administration stays permission-wrapped
 	// in MountIdentityConnection (auth.federation.* / auth.identity_connection.*).
-	h.MountFederation(mux)
+	h.MountFederation(mux, FederationHTTPOptions{
+		Ceremony:                 h.ceremonyCfg,
+		Provider:                 opts.FederationProvider,
+		IdentityProviderResolver: opts.FederationIdentityProviderResolver,
+		SecretResolver:           opts.FederationSecretResolver,
+		RequireVerifiedEmail:     opts.FederationRequireVerifiedEmail,
+	})
 	h.MountIdentityConnection(mux)
 }

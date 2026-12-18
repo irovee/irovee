@@ -23,6 +23,7 @@ import (
 	"github.com/irovee/starter-base/httpx"
 
 	"github.com/irovee/irovee/app/harness/harnesstest"
+	authmod "github.com/irovee/irovee/modules/auth"
 	"github.com/irovee/irovee/modules/auth/api"
 	"github.com/irovee/irovee/modules/auth/internal/ceremony"
 	"github.com/irovee/irovee/modules/auth/store"
@@ -473,5 +474,196 @@ func TestFederationHTTPConnectionManagementPayloadAuthorityRejectionAndFlow(t *t
 	}
 	if links != 1 {
 		t.Fatalf("federated identities = %d", links)
+	}
+}
+
+var fedRoutesFederationEnvKeys = []string{
+	"IROVEE_AUTH_FEDERATION_TIMEOUT",
+	"IROVEE_AUTH_FEDERATION_MAX_RESPONSE_BYTES",
+	"IROVEE_AUTH_FEDERATION_JWKS_CACHE_TTL",
+	"IROVEE_AUTH_FEDERATION_ID_TOKEN_CLOCK_SKEW",
+	"IROVEE_AUTH_FEDERATION_REQUIRE_VERIFIED_EMAIL",
+	"IROVEE_AUTH_FEDERATION_METADATA_URL",
+	"IROVEE_AUTH_FEDERATION_JWKS_URI",
+	"IROVEE_AUTH_FEDERATION_CLIENT_ID",
+	"IROVEE_AUTH_FEDERATION_CLIENT_SECRET",
+}
+
+// TestFederationRoutesWiresConfiguredProviderAndIdentityResolver proves the
+// production Routes()/Wave5MountOptions path builds and passes the configured
+// federation HTTP provider and repository-backed identity-connection resolver,
+// then completes discovery/JWKS/token/userinfo/id_token-verified start+callback
+// flows for both a provider_connections row and an identity_connections row.
+func TestFederationRoutesWiresConfiguredProviderAndIdentityResolver(t *testing.T) {
+	for _, key := range fedRoutesFederationEnvKeys {
+		t.Setenv(key, "")
+	}
+	t.Setenv("IROVEE_AUTH_TOKEN_SECRET", "")
+	t.Setenv("IROVEE_FEDERATION_SECRET_ROUTES", "routes-provider-secret-value")
+
+	pool, st := fedAPIPool(t)
+	ctx := context.Background()
+	idp, idpServer := newFedAPIMockIdP(t)
+	actor := ceremony.FederationActor{
+		TenantID: fedAPITenant, ApplicationID: fedAPIApp,
+		RealmID: fedAPIRealm, Subject: fedAPISubject,
+	}
+
+	// Seed a tenant provider connection + verified domain for the provider
+	// connection start/callback flow.
+	providerSvc, err := ceremony.NewProviderConnectionService(st, ceremony.Config{TokenSecret: fedAPISecret})
+	if err != nil {
+		t.Fatal(err)
+	}
+	providerConfig, err := json.Marshal(map[string]any{
+		"metadata_url":     idpServer.URL + "/.well-known/openid-configuration",
+		"issuer":           idpServer.URL,
+		"client_id":        "api-provider-client",
+		"client_secret":    "api-provider-secret",
+		"scopes":           []string{"openid", "email"},
+		"redirect_origins": []string{"https://app.example.test"},
+		"email_linking":    "verified_existing_user_only",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	providerConn, err := providerSvc.CreateProviderConnection(ctx, actor, ceremony.ProviderConnectionCreateRequest{
+		Name: "Routes OIDC", Strategy: "oidc", Configuration: providerConfig,
+	})
+	if err != nil {
+		t.Fatalf("create provider connection: %v", err)
+	}
+	providerDomain, err := providerSvc.AddProviderConnectionDomain(ctx, actor, providerConn.ID, "example.test")
+	if err != nil {
+		t.Fatalf("add provider domain: %v", err)
+	}
+	if _, err := providerSvc.VerifyProviderConnectionDomain(ctx, actor, providerConn.ID, providerDomain.ID, providerDomain.VerificationToken); err != nil {
+		t.Fatalf("verify provider domain: %v", err)
+	}
+
+	// RuntimeAuthConfigFrom → BuildWave5MountOptions produces the configured
+	// provider and identity-connection resolvers that Routes() passes to
+	// MountFederation.
+	cfg, err := authmod.RuntimeAuthConfigFrom(map[string]string{
+		"auth_token_secret":                   fedAPISecret,
+		"auth_federation_timeout":             "2s",
+		"auth_federation_max_response_bytes":  "65536",
+		"auth_federation_jwks_cache_ttl":      "1m",
+		"auth_federation_id_token_clock_skew": "30s",
+		"auth_federation_client_id":           "api-provider-client",
+	})
+	if err != nil {
+		t.Fatalf("runtime auth config: %v", err)
+	}
+	opts, err := authmod.BuildWave5MountOptions(cfg)
+	if err != nil {
+		t.Fatalf("build wave5 options: %v", err)
+	}
+	if _, ok := opts.FederationProvider.(*ceremony.HTTPFederationProviderClient); !ok {
+		t.Fatalf("configured federation provider = %T, want strict HTTP provider client", opts.FederationProvider)
+	}
+	if opts.FederationIdentityProviderResolver == nil || opts.FederationSecretResolver == nil {
+		t.Fatalf("configured federation resolvers missing: %+v", opts)
+	}
+	handler := api.NewWithConfig(st, cfg.Ceremony, cfg.WebAuthn, cfg.Issuer).
+		WithCORSOrigins(cfg.CORSOrigins).
+		WithWave5MountOptions(opts).
+		Routes()
+
+	// Provider connection flow through Routes().
+	loginBody := `{"connection_id":"` + providerConn.ID + `","domain":"example.test","redirect_uri":"https://app.example.test/callback","client_id":"` + fedAPIClient + `"}`
+	rec := fedAPIServe(handler, fedAPIJSONRequest(http.MethodPost, "/v1/federation/login", loginBody))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("routes provider start = %d body=%s", rec.Code, rec.Body.String())
+	}
+	startBody := routeMountDecode(t, rec)
+	state, _ := startBody["state"].(string)
+	authURL, _ := startBody["authorization_url"].(string)
+	parsedAuth, err := url.Parse(authURL)
+	if err != nil || state == "" || authURL == "" {
+		t.Fatalf("routes provider start body=%v err=%v", startBody, err)
+	}
+	idp.setNonce(parsedAuth.Query().Get("nonce"))
+	rec = fedAPIServe(handler, httptest.NewRequest(http.MethodGet, "/v1/federation/callback?state="+url.QueryEscape(state)+"&code=code-routes-1", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("routes provider callback = %d body=%s", rec.Code, rec.Body.String())
+	}
+	cb := routeMountDecode(t, rec)
+	if cb["status"] != "authenticated" || cb["account_id"] != fedAPIAccount || cb["session_token"] == "" {
+		t.Fatalf("routes provider callback body = %v", cb)
+	}
+
+	// Free the exact domain from the provider connection, then bind it to a
+	// repository-backed identity_connections row whose secret comes from the
+	// allowlisted env secret reference.
+	if _, err := providerSvc.RevokeProviderConnectionDomain(ctx, actor, providerConn.ID, providerDomain.ID); err != nil {
+		t.Fatalf("revoke provider domain: %v", err)
+	}
+	identitySvc, err := ceremony.NewIdentityConnectionService(st, cfg.Ceremony)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identityConn, err := identitySvc.CreateIdentityConnection(ctx, actor, ceremony.IdentityConnectionCreateRequest{
+		ConnectionKey: "routes-identity-oidc", Protocol: "oidc", Issuer: idpServer.URL,
+		ClientID: fedAPIClient, SecretRef: "env:IROVEE_FEDERATION_SECRET_ROUTES", Status: "active",
+	})
+	if err != nil {
+		t.Fatalf("create identity connection: %v", err)
+	}
+	identityDomain, err := identitySvc.AddIdentityConnectionDomain(ctx, actor, identityConn.ID, "example.test")
+	if err != nil {
+		t.Fatalf("add identity domain: %v", err)
+	}
+	if _, err := identitySvc.VerifyIdentityConnectionDomain(ctx, actor, identityConn.ID, identityDomain.ID, identityDomain.VerificationToken); err != nil {
+		t.Fatalf("verify identity domain: %v", err)
+	}
+
+	identityLoginBody := `{"connection_id":"` + identityConn.ID + `","domain":"example.test","redirect_uri":"https://app.example.test/callback","client_id":"` + fedAPIClient + `"}`
+	rec = fedAPIServe(handler, fedAPIJSONRequest(http.MethodPost, "/v1/federation/login", identityLoginBody))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("routes identity start = %d body=%s", rec.Code, rec.Body.String())
+	}
+	startBody = routeMountDecode(t, rec)
+	state, _ = startBody["state"].(string)
+	authURL, _ = startBody["authorization_url"].(string)
+	parsedAuth, err = url.Parse(authURL)
+	if err != nil || state == "" || authURL == "" {
+		t.Fatalf("routes identity start body=%v err=%v", startBody, err)
+	}
+	idp.setNonce(parsedAuth.Query().Get("nonce"))
+	rec = fedAPIServe(handler, httptest.NewRequest(http.MethodGet, "/v1/federation/callback?state="+url.QueryEscape(state)+"&code=code-routes-2", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("routes identity callback = %d body=%s", rec.Code, rec.Body.String())
+	}
+	cb = routeMountDecode(t, rec)
+	if cb["status"] != "authenticated" || cb["account_id"] != fedAPIAccount ||
+		cb["connection_id"] != identityConn.ID || cb["session_token"] == "" {
+		t.Fatalf("routes identity callback body = %v", cb)
+	}
+
+	// Missing allowlisted secret fails closed before any provider network call
+	// and never leaks another secret value.
+	missingRef := "env:IROVEE_FEDERATION_SECRET_MISSING"
+	version := identityConn.ConfigVersion
+	updated, err := identitySvc.UpdateIdentityConnection(ctx, actor, identityConn.ID, ceremony.IdentityConnectionUpdateRequest{
+		SecretRef: &missingRef, ExpectedVersion: &version,
+	})
+	if err != nil {
+		t.Fatalf("update identity secret ref: %v", err)
+	}
+	_ = updated
+	rec = fedAPIServe(handler, fedAPIJSONRequest(http.MethodPost, "/v1/federation/login", identityLoginBody))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "federation.connection_invalid") {
+		t.Fatalf("routes identity missing secret = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "routes-provider-secret-value") {
+		t.Fatalf("missing secret error leaked configured secret: %s", rec.Body.String())
+	}
+	var rowCount int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM auth.federated_identities WHERE connection_id = $1::uuid`, identityConn.ID).Scan(&rowCount); err != nil {
+		t.Fatal(err)
+	}
+	if rowCount != 1 {
+		t.Fatalf("identity connection federated links = %d, want 1", rowCount)
 	}
 }

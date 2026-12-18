@@ -53,6 +53,11 @@ type RuntimeAuthConfig struct {
 	// absence keeps the no-op route defaults; any configured key requires a
 	// complete SMTP + webhook gateway and malformed/partial config fails load.
 	Notifier RuntimeNotifierConfig
+	// Federation resolves optional provider-client and identity-connection
+	// resolver defaults. Complete absence leaves MountFederation on its
+	// previous default provider/fail-closed identity-connection behavior;
+	// partial or malformed configuration fails load closed.
+	Federation RuntimeFederationConfig
 }
 
 // LoadRuntimeAuthConfig resolves auth runtime configuration env-over-file
@@ -114,6 +119,10 @@ func RuntimeAuthConfigFrom(file map[string]string) (RuntimeAuthConfig, error) {
 	if err != nil {
 		return RuntimeAuthConfig{}, err
 	}
+	federationCfg, err := RuntimeFederationConfigFrom(file)
+	if err != nil {
+		return RuntimeAuthConfig{}, err
+	}
 	cfg := RuntimeAuthConfig{
 		Ceremony: ceremony.Config{
 			PasswordPepper: pepper,
@@ -138,6 +147,7 @@ func RuntimeAuthConfigFrom(file map[string]string) (RuntimeAuthConfig, error) {
 		TenantDomainRegistry: providerCfg.TenantDomainRegistry,
 		PartnerParticipants:  providerCfg.PartnerParticipants,
 		Notifier:             notifierCfg,
+		Federation:           federationCfg,
 	}
 	// Validate adapter configuration now (constructors perform no network
 	// I/O) so partially specified or malformed provider settings fail boot.

@@ -13,6 +13,7 @@ package auth
 
 import (
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -606,6 +607,42 @@ func BuildWave5MountOptions(cfg RuntimeAuthConfig) (api.Wave5MountOptions, error
 		opts.EmailVerificationNotifier = gateway
 		opts.PasswordResetNotifier = gateway
 		opts.MobileOTPNotifier = gateway
+	}
+
+	federationCfg, err := normalizeRuntimeFederationConfig(cfg.Federation)
+	if err != nil {
+		return api.Wave5MountOptions{}, fmt.Errorf("auth wave5 federation: %w", err)
+	}
+	if federationCfg.Enabled {
+		provider, err := ceremony.NewHTTPFederationProviderClient(ceremony.HTTPFederationProviderConfig{
+			MetadataURL:         federationCfg.MetadataURL,
+			Timeout:             federationCfg.Timeout,
+			MaxResponseBytes:    federationCfg.MaxResponseBytes,
+			ClientID:            federationCfg.ClientID,
+			ClientSecret:        federationCfg.ClientSecret,
+			JWKSURI:             federationCfg.JWKSURI,
+			IDTokenClockSkew:    federationCfg.IDTokenClockSkew,
+			IDTokenJWKSCacheTTL: federationCfg.JWKSCacheTTL,
+		})
+		if err != nil {
+			return api.Wave5MountOptions{}, fmt.Errorf("auth wave5 federation provider: %w", err)
+		}
+		secretResolver := ceremony.NewEnvFederationSecretResolver(os.LookupEnv)
+		identityResolver, err := ceremony.NewIdentityConnectionProviderResolver(ceremony.IdentityConnectionProviderResolverConfig{
+			MetadataURL:    federationCfg.MetadataURL,
+			JWKSURI:        federationCfg.JWKSURI,
+			ClientID:       federationCfg.ClientID,
+			ClientSecret:   federationCfg.ClientSecret,
+			SecretResolver: secretResolver,
+		})
+		if err != nil {
+			return api.Wave5MountOptions{}, fmt.Errorf("auth wave5 federation identity resolver: %w", err)
+		}
+		requireVerifiedEmail := federationCfg.RequireVerifiedEmail
+		opts.FederationProvider = provider
+		opts.FederationIdentityProviderResolver = identityResolver
+		opts.FederationSecretResolver = secretResolver
+		opts.FederationRequireVerifiedEmail = &requireVerifiedEmail
 	}
 
 	return opts, nil

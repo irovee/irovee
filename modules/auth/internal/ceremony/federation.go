@@ -47,21 +47,25 @@ type FederationServiceOptions struct {
 	SecretResolver           FederationSecretResolver
 	StateTTL                 time.Duration
 	Now                      func() time.Time
+	// RequireVerifiedEmail defaults to true. Disabling verified provider
+	// email linkage is not supported and fails closed at construction.
+	RequireVerifiedEmail *bool
 }
 
 // FederationService runs federation start/callback ceremonies.
 type FederationService struct {
-	st               *store.Store
-	cfg              Config
-	provider         FederationProviderPort
-	identityResolver FederationIdentityProviderResolver
-	secretResolver   FederationSecretResolver
-	stateTTL         time.Duration
-	now              func() time.Time
-	fedRepo          *store.FederatedIdentityRepository
-	stateRepo        *store.FederationRepository
-	providerRepo     *store.ProviderConnectionRepository
-	identityRepo     *store.IdentityConnectionRepository
+	st                   *store.Store
+	cfg                  Config
+	provider             FederationProviderPort
+	identityResolver     FederationIdentityProviderResolver
+	secretResolver       FederationSecretResolver
+	stateTTL             time.Duration
+	now                  func() time.Time
+	requireVerifiedEmail bool
+	fedRepo              *store.FederatedIdentityRepository
+	stateRepo            *store.FederationRepository
+	providerRepo         *store.ProviderConnectionRepository
+	identityRepo         *store.IdentityConnectionRepository
 }
 
 // NewFederationService constructs the service without network I/O.
@@ -76,15 +80,24 @@ func NewFederationService(st *store.Store, opts FederationServiceOptions) (*Fede
 	if ttl > federationMaxStateTTL {
 		ttl = federationMaxStateTTL
 	}
+	requireVerifiedEmail := true
+	if opts.RequireVerifiedEmail != nil {
+		if !*opts.RequireVerifiedEmail {
+			return nil, federationErr("federation.misconfigured", "federation requires verified provider email")
+		}
+		requireVerifiedEmail = *opts.RequireVerifiedEmail
+	}
 	svc := &FederationService{
 		st: st, cfg: opts.Config, provider: opts.Provider,
-		identityResolver: opts.IdentityProviderResolver,
-		secretResolver:   opts.SecretResolver,
-		stateTTL:         ttl, now: opts.Now,
-		fedRepo:      store.NewFederatedIdentityRepository(st),
-		stateRepo:    store.NewFederationRepository(st),
-		providerRepo: store.NewProviderConnectionRepository(st),
-		identityRepo: store.NewIdentityConnectionRepository(st),
+		identityResolver:     opts.IdentityProviderResolver,
+		secretResolver:       opts.SecretResolver,
+		stateTTL:             ttl,
+		now:                  opts.Now,
+		requireVerifiedEmail: requireVerifiedEmail,
+		fedRepo:              store.NewFederatedIdentityRepository(st),
+		stateRepo:            store.NewFederationRepository(st),
+		providerRepo:         store.NewProviderConnectionRepository(st),
+		identityRepo:         store.NewIdentityConnectionRepository(st),
 	}
 	if svc.now == nil {
 		svc.now = func() time.Time { return time.Now().UTC() }
@@ -798,7 +811,7 @@ func (s *FederationService) Callback(ctx context.Context, params FederationCallb
 		ClientSecret: resolved.Settings.ClientSecret, Code: code,
 		RedirectURI: material.RedirectURI, CodeVerifier: material.CodeVerifier,
 		Issuer: expectedIssuer, JWKSURI: jwksURI, Nonce: material.Nonce,
-		RequireVerifiedEmail: true,
+		RequireVerifiedEmail: s.requireVerifiedEmail,
 	})
 	if err != nil {
 		return nil, err
@@ -836,7 +849,7 @@ func (s *FederationService) Callback(ctx context.Context, params FederationCallb
 	if idTokenSubject != "" && idTokenSubject != subject {
 		return nil, ErrFederationSubjectMismatch
 	}
-	if !userinfo.EmailVerified {
+	if s.requireVerifiedEmail && !userinfo.EmailVerified {
 		return nil, ErrFederationEmailUnverified
 	}
 	if federationEmailDomain(email) != material.Domain {

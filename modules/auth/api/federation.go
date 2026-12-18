@@ -14,7 +14,9 @@ package api
 // live in identityconnection.go and stay permission-wrapped.
 
 import (
+	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -31,6 +33,7 @@ type FederationHTTPOptions struct {
 	SecretResolver           ceremony.FederationSecretResolver
 	StateTTL                 time.Duration
 	Now                      func() time.Time
+	RequireVerifiedEmail     *bool
 }
 
 type federationHTTP struct {
@@ -70,6 +73,7 @@ func (h *Handler) MountFederation(mux *http.ServeMux, options ...FederationHTTPO
 			IdentityProviderResolver: opts.IdentityProviderResolver,
 			SecretResolver:           opts.SecretResolver,
 			StateTTL:                 opts.StateTTL, Now: opts.Now,
+			RequireVerifiedEmail: opts.RequireVerifiedEmail,
 		})
 		if err != nil {
 			return
@@ -154,12 +158,21 @@ func (fh *federationHTTP) callback(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		} else {
-			if err := r.ParseForm(); err != nil {
+			raw, err := io.ReadAll(io.LimitReader(r.Body, identityConnectionMaxBodyBytes+1))
+			if err != nil || len(raw) > identityConnectionMaxBodyBytes {
 				identityConnectionWriteJSON(w, http.StatusBadRequest, map[string]any{
 					"error": map[string]string{"code": "federation.invalid_request", "message": "invalid form body"},
 				})
 				return
 			}
+			form, err := url.ParseQuery(string(raw))
+			if err != nil {
+				identityConnectionWriteJSON(w, http.StatusBadRequest, map[string]any{
+					"error": map[string]string{"code": "federation.invalid_request", "message": "invalid form body"},
+				})
+				return
+			}
+			r.PostForm = form
 			for key := range r.PostForm {
 				switch strings.ToLower(strings.TrimSpace(key)) {
 				case "tenant_id", "tenant_ref_id", "tenant_slug", "partner_id", "realm_id",

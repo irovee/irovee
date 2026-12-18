@@ -11,7 +11,6 @@ package ceremony
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -72,8 +71,14 @@ func NewHTTPFederationProviderClient(cfg HTTPFederationProviderConfig) (*HTTPFed
 	if cfg.Timeout < 0 {
 		return nil, federationErr("federation.misconfigured", "provider timeout must not be negative")
 	}
+	if cfg.Timeout > MaxFederationProviderTimeout {
+		return nil, federationErr("federation.misconfigured", "provider timeout exceeds bound")
+	}
 	if cfg.MaxResponseBytes < 0 {
 		return nil, federationErr("federation.misconfigured", "provider max response bytes must not be negative")
+	}
+	if cfg.MaxResponseBytes > MaxFederationProviderMaxBytes {
+		return nil, federationErr("federation.misconfigured", "provider max response bytes exceeds bound")
 	}
 	timeout := cfg.Timeout
 	if timeout == 0 {
@@ -114,6 +119,9 @@ func NewHTTPFederationProviderClient(cfg HTTPFederationProviderConfig) (*HTTPFed
 	cacheTTL := cfg.IDTokenJWKSCacheTTL
 	if cacheTTL < 0 {
 		return nil, federationErr("federation.misconfigured", "provider jwks cache TTL must not be negative")
+	}
+	if cacheTTL > MaxFederationJWKSCacheTTL {
+		return nil, federationErr("federation.misconfigured", "provider jwks cache TTL exceeds bound")
 	}
 	if cacheTTL == 0 {
 		cacheTTL = defaultFederationJWKSCacheTTL
@@ -241,14 +249,8 @@ func decodeFederationStrictJSON(raw []byte, dst any) error {
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return errors.New("response must be a single json object")
 	}
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(dst); err != nil {
+	if err := decodeFederationStrictJSONObject(trimmed, dst); err != nil {
 		return fmt.Errorf("response json does not match fixed contract: %w", err)
-	}
-	var extra any
-	if err := dec.Decode(&extra); err != io.EOF {
-		return errors.New("response contains trailing json")
 	}
 	return nil
 }

@@ -50,6 +50,9 @@ func NewWithConfig(s *store.Store, cfg ceremony.Config, webAuthn ceremony.WebAut
 // tenantdomain.go, and wave5_mount.go. CORS headers are applied by the
 // middleware wrapper (exact-match origins; MountCORS preflight catch-all
 // is intentionally not registered on the shared mux).
+// Every generated list route below must have an explicit entry in
+// generatedListRoutePermissions (route_permissions.go); new Auth resources
+// must add their permission mapping before shipping.
 func (h *Handler) Routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/v1/swagger/doc.json", h.SwaggerHandler())

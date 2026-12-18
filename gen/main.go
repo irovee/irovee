@@ -340,6 +340,17 @@ func main() {
 		idx[p.module] = append(idx[p.module], p)
 	}
 	_ = idx
+	// Auth generated list routes are permission-guarded via the explicit
+	// generatedListRoutePermissions table. Fail closed during generation
+	// when a newly added Auth resource has no mapping, in addition to the
+	// Auth api test that enforces the same invariant at runtime.
+	if authDefs, ok := byModule["auth"]; ok {
+		permPath := filepath.Join(moduleDir(root, "auth"), "api", "route_permissions.go")
+		if err := validateAuthListPermissionMappings(permPath, authDefs, moduleAPIExtension("auth", "oss").RouteReplacements); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
 	if oss {
 		// Per-module OSS artifacts: store, api, module wiring.
 		for _, mod := range modOrder {
@@ -349,12 +360,12 @@ func main() {
 				fmt.Fprintln(os.Stderr, "gen store:", err)
 				os.Exit(1)
 			}
-			apiSrc, err := resource.GenerateAPI(mod, mdefs)
+			apiSrc, err := resource.GenerateAPIWithStoreExtension(mod, mdefs, "github.com/irovee/irovee/modules/"+mod+"/store", moduleAPIExtension(mod, "oss"))
 			if err != nil {
 				fmt.Fprintln(os.Stderr, "gen api:", err)
 				os.Exit(1)
 			}
-			modSrc, err := resource.GenerateModule(mod, mdefs)
+			modSrc, err := resource.GenerateModuleWithExtension(mod, mdefs, moduleExtension(mod))
 			if err != nil {
 				fmt.Fprintln(os.Stderr, "gen module:", err)
 				os.Exit(1)
@@ -479,7 +490,7 @@ func emitEE(root string, pkgs []resourcePkg, defs []metadata.ResourceDefinition,
 			}
 			eeStorePath := "github.com/irovee/irovee-ee/modules/" + mod + "/store"
 			eeAPIPath := "github.com/irovee/irovee-ee/modules/" + mod + "/api"
-			eeAPISrc, err := resource.GenerateAPIWithStore(mod, byModule[mod], eeStorePath)
+			eeAPISrc, err := resource.GenerateAPIWithStoreExtension(mod, byModule[mod], eeStorePath, moduleAPIExtension(mod, "oss"))
 			if err != nil {
 				return err
 			}
@@ -503,7 +514,7 @@ func emitEE(root string, pkgs []resourcePkg, defs []metadata.ResourceDefinition,
 		if err := os.WriteFile(filepath.Join(tenantDir, "tenant.gen.go"), []byte(decorator), 0644); err != nil {
 			return err
 		}
-		apiSrc, err := eegen.GenerateAPIWithBaseAPI(mod, byModule[mod], "tenant", apiPath)
+		apiSrc, err := eegen.GenerateAPIWithBaseAPIExtension(mod, byModule[mod], "tenant", apiPath, moduleAPIExtension(mod, "ee"))
 		if err != nil {
 			return err
 		}

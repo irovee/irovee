@@ -18,6 +18,7 @@ package api
 // or an existing support grant for that resolved tenant.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -240,13 +241,24 @@ func hostedLoginDecodeRequestBody(r *http.Request) (hostedLoginRequestBody, erro
 	if r.Body == nil {
 		return body, nil
 	}
-	dec := json.NewDecoder(io.LimitReader(r.Body, hostedLoginMaxBodyBytes))
+	raw, err := io.ReadAll(io.LimitReader(r.Body, hostedLoginMaxBodyBytes+1))
+	if err != nil {
+		return hostedLoginRequestBody{}, err
+	}
+	if len(raw) > hostedLoginMaxBodyBytes {
+		return hostedLoginRequestBody{}, errors.New("request body too large")
+	}
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 {
+		return body, nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&body); err != nil {
-		if errors.Is(err, io.EOF) {
-			return body, nil
-		}
 		return hostedLoginRequestBody{}, err
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return hostedLoginRequestBody{}, errors.New("unexpected trailing JSON")
 	}
 	return body, nil
 }

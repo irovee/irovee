@@ -8,12 +8,14 @@ package api
 // MountWave3.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"html"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -560,19 +562,27 @@ func readOAuthParams(r *http.Request) (map[string]string, error) {
 	if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Body == nil {
 		return params, nil
 	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, oauthJSONBodyLimit+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > oauthJSONBodyLimit {
+		return nil, errors.New("request body too large")
+	}
+	body = bytes.TrimSpace(body)
+	if len(body) == 0 {
+		return params, nil
+	}
 	contentType := strings.ToLower(r.Header.Get("Content-Type"))
 	if strings.HasPrefix(contentType, "application/json") {
-		body, err := io.ReadAll(io.LimitReader(r.Body, oauthJSONBodyLimit))
-		if err != nil {
-			return nil, err
-		}
-		if len(strings.TrimSpace(string(body))) == 0 {
-			return params, nil
-		}
 		var raw map[string]any
-		dec := json.NewDecoder(strings.NewReader(string(body)))
+		dec := json.NewDecoder(bytes.NewReader(body))
+		dec.UseNumber()
 		if err := dec.Decode(&raw); err != nil {
 			return nil, err
+		}
+		if err := dec.Decode(&struct{}{}); err != io.EOF {
+			return nil, errors.New("unexpected trailing JSON")
 		}
 		for key, value := range raw {
 			switch v := value.(type) {
@@ -586,12 +596,13 @@ func readOAuthParams(r *http.Request) (map[string]string, error) {
 		}
 		return params, nil
 	}
-	if err := r.ParseForm(); err != nil {
+	values, err := url.ParseQuery(string(body))
+	if err != nil {
 		return nil, err
 	}
-	for key, values := range r.PostForm {
-		if len(values) > 0 {
-			params[key] = values[0]
+	for key, vals := range values {
+		if len(vals) > 0 {
+			params[key] = vals[0]
 		} else {
 			params[key] = ""
 		}

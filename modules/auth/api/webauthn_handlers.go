@@ -151,7 +151,15 @@ func webauthnDecodeBody(r *http.Request, dst any) error {
 	if webauthnBodyHasTenantKey(generic) {
 		return errors.New("tenant fields are forbidden in request bodies")
 	}
-	return json.Unmarshal(raw, dst)
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return errors.New("unexpected trailing JSON")
+	}
+	return nil
 }
 
 func webauthnRequireTenant(w http.ResponseWriter, r *http.Request, requireSubject bool) (tenantID, subject string, ok bool) {

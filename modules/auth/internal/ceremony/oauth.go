@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -264,10 +265,15 @@ func includesScope(scopes string, needle string) bool {
 
 // LookupOAuthClient resolves a client by id. An empty id is an
 // invalid_request; a missing row fails closed as invalid_client.
+var oauthClientUUIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
 func LookupOAuthClient(ctx context.Context, st *store.Store, q store.Querier, clientID string) (*clientdef.Client, error) {
 	clientID = strings.TrimSpace(clientID)
 	if clientID == "" {
 		return nil, oauthErr("invalid_request", "client_id is required")
+	}
+	if !oauthClientUUIDPattern.MatchString(clientID) {
+		return nil, oauthErr("invalid_client", "invalid client")
 	}
 	rec, err := st.LookupOAuthClientByID(ctx, q, clientID)
 	if err != nil {

@@ -195,6 +195,8 @@ func (d *webauthnCBORDecoder) item() (any, error) {
 		if _, err := d.argument(ai); err != nil {
 			return nil, err
 		}
+		d.depth++
+		defer func() { d.depth-- }()
 		return d.item()
 	case 7: // simple values / floats
 		switch ai {

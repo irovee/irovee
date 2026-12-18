@@ -34,15 +34,19 @@ package api
 //   - auth.tenant_domain.read / auth.tenant_domain.manage
 //   - auth.federation.read / auth.federation.manage
 //   - auth.identity_connection.read / auth.identity_connection.manage
+//   - auth.scim.read / auth.scim.manage
 // auth.partner_onboarding.execute is already published and continues to gate
 // internal partner onboarding participant routes.
 //
-// The federation login ceremony routes (/v1/federation/login,
-// /v1/federation/start, /v1/federation/callback) are protocol-public and stay
-// outside these wrappers; the handlers derive tenant authority from stored
-// connection/domain/client rows and fail closed on invalid state. Connection
-// management routes under /v1/federation/connections and
-// /v1/identity-connections are always permission-wrapped.
+// The protocol-public federation ceremony routes (/v1/federation/login,
+// /v1/federation/start, /v1/federation/callback, /v1/federation/saml/*,
+// /v1/federation/ldap/*) and credential-authenticated SCIM provisioning
+// routes (/v1/scim/v2/*, /scim/v2/*) stay outside these wrappers; the
+// handlers derive tenant authority from stored connection/domain/client rows,
+// protocol state/assertions, or connection-bound provisioning credentials and
+// fail closed on invalid state. Connection management routes under
+// /v1/federation/connections, /v1/identity-connections, and SCIM admin routes
+// under /v1/scim/connections are always permission-wrapped.
 //
 // Generated Auth CRUD list routes (GET /v1/<resource> in api.gen.go) are
 // wrapped with the explicit generatedListRoutePermissions path table via
@@ -106,6 +110,9 @@ const (
 
 	PermissionIdentityConnectionRead   = "auth.identity_connection.read"
 	PermissionIdentityConnectionManage = "auth.identity_connection.manage"
+
+	PermissionSCIMRead   = "auth.scim.read"
+	PermissionSCIMManage = "auth.scim.manage"
 
 	// Generated Auth CRUD list route read permissions. Existing catalog
 	// read permissions are reused for generated list resources so the
@@ -409,6 +416,18 @@ var wave5RoutePermissionTable = []wave5RoutePermissionRule{
 	{Method: http.MethodPost, Pattern: "/v1/federation/start", Public: true},
 	{Method: http.MethodGet, Pattern: "/v1/federation/callback", Public: true},
 	{Method: http.MethodPost, Pattern: "/v1/federation/callback", Public: true},
+	// SAML SP login start/ACS and LDAP directory login are protocol-public;
+	// adapters enforce feature flags, allowlists, state/assertion/credential
+	// validation, and derive authority only from stored rows.
+	{Method: http.MethodPost, Pattern: "/v1/federation/saml/login", Public: true},
+	{Method: http.MethodPost, Pattern: "/v1/federation/saml/start", Public: true},
+	{Method: http.MethodPost, Pattern: "/v1/federation/saml/acs", Public: true},
+	{Method: http.MethodPost, Pattern: "/v1/federation/ldap/login", Public: true},
+	{Method: http.MethodPost, Pattern: "/v1/federation/ldap/authenticate", Public: true},
+	// SCIM provisioning routes authenticate a connection-bound provisioning
+	// credential in the handler; they are not session/permission routes.
+	{Method: "", Pattern: "/v1/scim/v2/", Public: true},
+	{Method: "", Pattern: "/scim/v2/", Public: true},
 
 	// Platform administration.
 	{Method: http.MethodGet, Pattern: "/v1/platform-admin-invites", Permission: PermissionPlatformAdminRead},
@@ -563,6 +582,13 @@ var wave5RoutePermissionTable = []wave5RoutePermissionRule{
 	{Method: http.MethodPost, Pattern: "/v1/identity-connections/{id}/domains/{domainID}/verify", Permission: PermissionIdentityConnectionManage},
 	{Method: http.MethodPost, Pattern: "/v1/identity-connections/{id}/domains/{domainID}/revoke", Permission: PermissionIdentityConnectionManage},
 	{Method: http.MethodDelete, Pattern: "/v1/identity-connections/{id}/domains/{domainID}", Permission: PermissionIdentityConnectionManage},
+
+	// SCIM connection configuration and provisioning-credential lifecycle.
+	// Reads require auth.scim.read; every mutation requires auth.scim.manage.
+	{Method: http.MethodGet, Pattern: "/v1/scim/connections/{connectionID}", Permission: PermissionSCIMRead},
+	{Method: http.MethodPut, Pattern: "/v1/scim/connections/{connectionID}", Permission: PermissionSCIMManage},
+	{Method: http.MethodPost, Pattern: "/v1/scim/connections/{connectionID}/rotate-credential", Permission: PermissionSCIMManage},
+	{Method: http.MethodPost, Pattern: "/v1/scim/connections/{connectionID}/revoke-credential", Permission: PermissionSCIMManage},
 }
 
 func normalizeRoutePermissionMethod(method string) string {

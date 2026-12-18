@@ -52,6 +52,10 @@ type Wave5MountOptions struct {
 	FederationIdentityProviderResolver ceremony.FederationIdentityProviderResolver
 	FederationSecretResolver           ceremony.FederationSecretResolver
 	FederationRequireVerifiedEmail     *bool
+
+	// Optional SAML/LDAP/SCIM protocol mounts. Zero options keep every
+	// protocol disabled (fail-closed typed errors) while routes stay mounted.
+	FederationProtocols FederationProtocolHTTPOptions
 }
 
 // wave5MountOptionsRegistry attaches resolved wave-5 options to a Handler
@@ -265,4 +269,5 @@ func (h *Handler) mountWave5(mux *http.ServeMux) {
 		RequireVerifiedEmail:     opts.FederationRequireVerifiedEmail,
 	})
 	h.MountIdentityConnection(mux)
+	h.MountFederationProtocols(mux, opts.FederationProtocols)
 }

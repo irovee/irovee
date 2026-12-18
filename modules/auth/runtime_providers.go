@@ -491,6 +491,10 @@ func validateProviderToken(key, token string) error {
 // Errors never include configured token values.
 func BuildWave5MountOptions(cfg RuntimeAuthConfig) (api.Wave5MountOptions, error) {
 	var opts api.Wave5MountOptions
+	protocolCfg, err := normalizeRuntimeFederationProtocolConfig(cfg.FederationProtocols)
+	if err != nil {
+		return api.Wave5MountOptions{}, fmt.Errorf("auth wave5 federation protocols: %w", err)
+	}
 
 	switch strings.ToLower(strings.TrimSpace(cfg.BrandingAssets.Mode)) {
 	case "":
@@ -613,6 +617,7 @@ func BuildWave5MountOptions(cfg RuntimeAuthConfig) (api.Wave5MountOptions, error
 	if err != nil {
 		return api.Wave5MountOptions{}, fmt.Errorf("auth wave5 federation: %w", err)
 	}
+	var federationSecretResolver ceremony.FederationSecretResolver
 	if federationCfg.Enabled {
 		provider, err := ceremony.NewHTTPFederationProviderClient(ceremony.HTTPFederationProviderConfig{
 			MetadataURL:         federationCfg.MetadataURL,
@@ -638,6 +643,7 @@ func BuildWave5MountOptions(cfg RuntimeAuthConfig) (api.Wave5MountOptions, error
 		if err != nil {
 			return api.Wave5MountOptions{}, fmt.Errorf("auth wave5 federation secret resolver: %w", err)
 		}
+		federationSecretResolver = secretResolver
 		identityResolver, err := ceremony.NewIdentityConnectionProviderResolver(ceremony.IdentityConnectionProviderResolverConfig{
 			MetadataURL:    federationCfg.MetadataURL,
 			JWKSURI:        federationCfg.JWKSURI,
@@ -653,6 +659,79 @@ func BuildWave5MountOptions(cfg RuntimeAuthConfig) (api.Wave5MountOptions, error
 		opts.FederationIdentityProviderResolver = identityResolver
 		opts.FederationSecretResolver = secretResolver
 		opts.FederationRequireVerifiedEmail = &requireVerifiedEmail
+	}
+
+	if protocolCfg.SAML.Enabled || protocolCfg.LDAP.Enabled || protocolCfg.SCIM.Enabled {
+		protocolSecretResolver := federationSecretResolver
+		if protocolSecretResolver == nil {
+			built, err := NewFederationSecretResolver(FederationSecretResolverConfig{
+				EnvLookup:             os.LookupEnv,
+				FileRoot:              federationCfg.SecretsDir,
+				VaultBaseURL:          federationCfg.VaultBaseURL,
+				VaultToken:            federationCfg.VaultToken,
+				VaultTimeout:          federationCfg.VaultTimeout,
+				VaultMaxResponseBytes: federationCfg.VaultMaxResponseBytes,
+			})
+			if err != nil {
+				return api.Wave5MountOptions{}, fmt.Errorf("auth wave5 federation protocol secret resolver: %w", err)
+			}
+			protocolSecretResolver = built
+		}
+		if protocolCfg.SAML.Enabled {
+			resolver, err := ceremony.NewSAMLDeploymentSettingsResolver(ceremony.SAMLDeploymentConfig{
+				SPEntityID: protocolCfg.SAML.SPEntityID, ACSURL: protocolCfg.SAML.ACSURL,
+				SSOURL: protocolCfg.SAML.SSOURL, IdPCertificatePEM: protocolCfg.SAML.IdPCertificatePEM,
+				NameIDFormat: protocolCfg.SAML.NameIDFormat, RedirectOrigins: protocolCfg.SAML.RedirectOrigins,
+				EmailLinking: protocolCfg.SAML.EmailLinking, JITProvisioning: protocolCfg.SAML.JITProvisioning,
+				EmailAttribute: protocolCfg.SAML.EmailAttribute, EmailVerifiedAttribute: protocolCfg.SAML.EmailVerifiedAttribute,
+				DisplayNameAttribute: protocolCfg.SAML.DisplayNameAttribute, SignatureAlgorithm: protocolCfg.SAML.SignatureAlgorithm,
+				SPPrivateKeySecretRef:   protocolCfg.SAML.SPPrivateKeySecretRef,
+				RequestSigningAlgorithm: protocolCfg.SAML.RequestSigningAlgorithm,
+			}, protocolSecretResolver)
+			if err != nil {
+				return api.Wave5MountOptions{}, fmt.Errorf("auth wave5 SAML protocol resolver: %w", err)
+			}
+			opts.FederationProtocols.SAML = api.FederationSAMLHTTPOptions{
+				Enabled:            true,
+				AllowedConnections: append([]string(nil), protocolCfg.SAML.AllowedConnections...),
+				SettingsResolver:   resolver,
+			}
+		}
+		if protocolCfg.LDAP.Enabled {
+			resolver, err := ceremony.NewLDAPDirectoryDeploymentConfigResolver(ceremony.LDAPDeploymentConfig{
+				Profile:          ceremony.LDAPDirectoryProfile(protocolCfg.LDAP.Profile),
+				SearchBase:       protocolCfg.LDAP.SearchBase,
+				FilterKey:        protocolCfg.LDAP.FilterKey,
+				StableIdentifier: protocolCfg.LDAP.StableIdentifier,
+				Attributes:       protocolCfg.LDAP.Attributes,
+				GroupAllowlist:   protocolCfg.LDAP.GroupAllowlist,
+				EmailLinking:     protocolCfg.LDAP.EmailLinking,
+				JITProvisioning:  protocolCfg.LDAP.JITProvisioning,
+				RedirectOrigins:  protocolCfg.LDAP.RedirectOrigins,
+			})
+			if err != nil {
+				return api.Wave5MountOptions{}, fmt.Errorf("auth wave5 LDAP protocol resolver: %w", err)
+			}
+			opts.FederationProtocols.LDAP = api.FederationLDAPHTTPOptions{
+				Enabled:               true,
+				GatewayURL:            protocolCfg.LDAP.GatewayURL,
+				Timeout:               protocolCfg.LDAP.Timeout,
+				MaxRequestBytes:       protocolCfg.LDAP.MaxRequestBytes,
+				MaxResponseBytes:      protocolCfg.LDAP.MaxResponseBytes,
+				CredentialSecretRef:   protocolCfg.LDAP.CredentialSecretRef,
+				SecretResolver:        protocolSecretResolver,
+				ConfigResolver:        resolver,
+				AllowedConnectionIDs:  append([]string(nil), protocolCfg.LDAP.AllowedConnectionIDs...),
+				AllowedApplicationIDs: append([]string(nil), protocolCfg.LDAP.AllowedApplicationIDs...),
+			}
+		}
+		if protocolCfg.SCIM.Enabled {
+			opts.FederationProtocols.SCIM = api.SCIMHTTPOptions{
+				Enabled:            true,
+				AllowedConnections: append([]string(nil), protocolCfg.SCIM.AllowedConnections...),
+				SecretResolver:     protocolSecretResolver,
+			}
+		}
 	}
 
 	return opts, nil

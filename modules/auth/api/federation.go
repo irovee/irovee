@@ -201,29 +201,5 @@ func (fh *federationHTTP) callback(w http.ResponseWriter, r *http.Request) {
 		identityConnectionWriteError(w, err)
 		return
 	}
-	w.Header().Set("cache-control", "no-store")
-	w.Header().Set("pragma", "no-cache")
-	body := map[string]any{
-		"status":                "authenticated",
-		"session_token":         result.Pair.SessionToken,
-		"refresh_token":         result.Pair.RefreshToken,
-		"session_id":            result.Pair.SessionID,
-		"refresh_id":            result.Pair.RefreshID,
-		"expires_at":            result.ExpiresAt.UTC().Format(time.RFC3339),
-		"account_id":            result.AccountID,
-		"federated_identity_id": result.FederatedIdentityID,
-		"connection_id":         result.ConnectionID,
-		"application_id":        result.ApplicationID,
-		"realm_id":              result.RealmID,
-		"client_id":             result.ClientID,
-		"context_type":          result.ContextType,
-		"assurance_level":       result.AssuranceLevel,
-		"auth_methods":          result.AuthMethods,
-		"linked":                result.Linked,
-		"jit_provisioned":       result.JITProvisioned,
-	}
-	if result.TenantID != "" {
-		body["tenant_id"] = result.TenantID
-	}
-	identityConnectionWriteJSON(w, http.StatusOK, body)
+	writeFederationSessionResult(w, result)
 }

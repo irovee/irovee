@@ -114,16 +114,37 @@ func TestRequireWave5RouteAccessFailsClosedOnUnmappedMutations(t *testing.T) {
 	}
 
 	// Public federation ceremony mutations stay open without claims.
-	for _, path := range []string{"/v1/federation/login", "/v1/federation/start", "/v1/federation/callback"} {
-		method := http.MethodPost
-		if path == "/v1/federation/callback" {
-			method = http.MethodGet
-		}
-		if rec := do(method, path, nil); rec.Code != http.StatusNoContent {
-			t.Fatalf("public federation route %s %s = %d", method, path, rec.Code)
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodPost, "/v1/federation/login"},
+		{http.MethodPost, "/v1/federation/start"},
+		{http.MethodGet, "/v1/federation/callback"},
+		{http.MethodPost, "/v1/federation/callback"},
+		{http.MethodPost, "/v1/federation/saml/login"},
+		{http.MethodPost, "/v1/federation/saml/start"},
+		{http.MethodPost, "/v1/federation/saml/acs"},
+		{http.MethodPost, "/v1/federation/ldap/login"},
+		{http.MethodPost, "/v1/federation/ldap/authenticate"},
+		{http.MethodGet, "/v1/scim/v2/0198f1a4-7c0e-7a1a-8a1a-8a1a8a1a8a1a/Users"},
+		{http.MethodPost, "/v1/scim/v2/0198f1a4-7c0e-7a1a-8a1a-8a1a8a1a8a1a/Users"},
+		{http.MethodPatch, "/v1/scim/v2/0198f1a4-7c0e-7a1a-8a1a-8a1a8a1a8a1a/Users/0198f1a4-7c0e-7a1a-8a1a-8a1a8a1a8a1a"},
+		{http.MethodDelete, "/v1/scim/v2/0198f1a4-7c0e-7a1a-8a1a-8a1a8a1a8a1a/Users/0198f1a4-7c0e-7a1a-8a1a-8a1a8a1a8a1a"},
+	} {
+		if rec := do(tc.method, tc.path, nil); rec.Code != http.StatusNoContent {
+			t.Fatalf("public federation/SCIM route %s %s = %d", tc.method, tc.path, rec.Code)
 		}
 		nextCalls++
 	}
+	// SCIM connection administration stays permission-wrapped.
+	if rec := do(http.MethodPut, "/v1/scim/connections/0198f1a4-7c0e-7a1a-8a1a-8a1a8a1a8a1a", nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("SCIM admin mutation without claims = %d", rec.Code)
+	}
+	if rec := do(http.MethodPut, "/v1/scim/connections/0198f1a4-7c0e-7a1a-8a1a-8a1a8a1a8a1a", routePermissionClaims(t, "user-1", PermissionSCIMRead)); rec.Code != http.StatusForbidden {
+		t.Fatalf("SCIM admin mutation with read permission = %d", rec.Code)
+	}
+	if rec := do(http.MethodPut, "/v1/scim/connections/0198f1a4-7c0e-7a1a-8a1a-8a1a8a1a8a1a", routePermissionClaims(t, "user-1", PermissionSCIMManage)); rec.Code != http.StatusNoContent {
+		t.Fatalf("SCIM admin mutation with manage permission = %d", rec.Code)
+	}
+	nextCalls++
 	// Newly mapped federation/identity connection mutations fail closed when
 	// unmapped, require exact permission when mapped, and allow platform-admin
 	// jti bypass.
@@ -192,6 +213,20 @@ func TestWave5FederationAndIdentityConnectionPermissionTable(t *testing.T) {
 		{http.MethodPost, "/v1/identity-connections/" + id + "/domains/" + id + "/verify", PermissionIdentityConnectionManage, false},
 		{http.MethodPost, "/v1/identity-connections/" + id + "/domains/" + id + "/revoke", PermissionIdentityConnectionManage, false},
 		{http.MethodDelete, "/v1/identity-connections/" + id + "/domains/" + id, PermissionIdentityConnectionManage, false},
+		// Public SAML/LDAP/SCIM protocol routes.
+		{http.MethodPost, "/v1/federation/saml/login", "", true},
+		{http.MethodPost, "/v1/federation/saml/start", "", true},
+		{http.MethodPost, "/v1/federation/saml/acs", "", true},
+		{http.MethodPost, "/v1/federation/ldap/login", "", true},
+		{http.MethodPost, "/v1/federation/ldap/authenticate", "", true},
+		{http.MethodPost, "/v1/scim/v2/" + id + "/Users", "", true},
+		{http.MethodPatch, "/v1/scim/v2/" + id + "/Groups/" + id, "", true},
+		// SCIM connection administration.
+		{http.MethodGet, "/v1/scim/connections/" + id, PermissionSCIMRead, false},
+		{http.MethodHead, "/v1/scim/connections/" + id, PermissionSCIMRead, false},
+		{http.MethodPut, "/v1/scim/connections/" + id, PermissionSCIMManage, false},
+		{http.MethodPost, "/v1/scim/connections/" + id + "/rotate-credential", PermissionSCIMManage, false},
+		{http.MethodPost, "/v1/scim/connections/" + id + "/revoke-credential", PermissionSCIMManage, false},
 	}
 	for _, tc := range cases {
 		permission, public, found := wave5RoutePermissionFor(tc.method, tc.path)
@@ -205,6 +240,7 @@ func TestWave5FederationAndIdentityConnectionPermissionTable(t *testing.T) {
 	for _, tc := range []struct{ method, path string }{
 		{http.MethodPost, "/v1/federation/connections/" + id + "/unknown"},
 		{http.MethodDelete, "/v1/identity-connections/" + id + "/unknown"},
+		{http.MethodPost, "/v1/scim/connections/" + id + "/unknown"},
 	} {
 		if permission, public, found := wave5RoutePermissionFor(tc.method, tc.path); found || public || permission != "" {
 			t.Fatalf("unexpected mapping for %s %s: permission=%q public=%t found=%t", tc.method, tc.path, permission, public, found)

@@ -46,6 +46,8 @@ func wave5AllRoutePermissions() []string {
 		api.PermissionFederationManage,
 		api.PermissionIdentityConnectionRead,
 		api.PermissionIdentityConnectionManage,
+		api.PermissionSCIMRead,
+		api.PermissionSCIMManage,
 	}
 	seen := make(map[string]struct{}, len(permissions))
 	for _, permission := range permissions {
@@ -172,6 +174,10 @@ func TestWave5RoutePermissionsRequireSubjectAndPermission(t *testing.T) {
 		{"identity connection domain verify", http.MethodPost, "/v1/identity-connections/" + routeMountApp + "/domains/" + routeMountApp + "/verify", `{}`},
 		{"identity connection domain revoke", http.MethodPost, "/v1/identity-connections/" + routeMountApp + "/domains/" + routeMountApp + "/revoke", ""},
 		{"identity connection domain delete", http.MethodDelete, "/v1/identity-connections/" + routeMountApp + "/domains/" + routeMountApp, ""},
+		{"scim connection config get", http.MethodGet, "/v1/scim/connections/" + routeMountApp, ""},
+		{"scim connection config put", http.MethodPut, "/v1/scim/connections/" + routeMountApp, `{}`},
+		{"scim credential rotate", http.MethodPost, "/v1/scim/connections/" + routeMountApp + "/rotate-credential", `{}`},
+		{"scim credential revoke", http.MethodPost, "/v1/scim/connections/" + routeMountApp + "/revoke-credential", ""},
 	}
 
 	for _, tc := range protected {

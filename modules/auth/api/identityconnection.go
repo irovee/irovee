@@ -135,26 +135,33 @@ func identityConnectionWriteError(w http.ResponseWriter, err error) {
 		code = "federation.internal_error"
 	}
 	switch code {
-	case "federation.unauthorized":
+	case "federation.unauthorized", "federation.directory_credentials_invalid",
+		"federation.directory_identity_invalid", "federation.rate_limited":
 		status = http.StatusUnauthorized
 	case "federation.invalid_request", "federation.connection_invalid", "federation.domain_invalid",
-		"federation.client_invalid", "federation.unsupported_protocol", "federation.redirect_not_allowed":
+		"federation.client_invalid", "federation.unsupported_protocol", "federation.redirect_not_allowed",
+		"federation.saml_response_invalid", "federation.saml_issuer_mismatch",
+		"federation.saml_audience_mismatch", "federation.saml_destination_mismatch",
+		"federation.saml_recipient_mismatch", "federation.saml_inresponse_mismatch",
+		"federation.saml_time_invalid", "federation.saml_signature_invalid":
 		status = http.StatusBadRequest
 	case "federation.connection_not_found", "federation.domain_not_found", "federation.connection_client_not_found",
-		"federation.identity_not_found":
+		"federation.identity_not_found", "federation.directory_identity_not_found":
 		status = http.StatusNotFound
 	case "federation.connection_conflict", "federation.domain_conflict", "federation.connection_client_conflict",
-		"federation.identity_conflict", "federation.state_replayed":
+		"federation.identity_conflict", "federation.state_replayed", "federation.saml_replay",
+		"federation.account_ambiguous":
 		status = http.StatusConflict
 	case "federation.connection_scope_denied", "federation.client_not_allowed", "federation.connection_disabled",
 		"federation.membership_required", "federation.account_not_linked", "federation.account_inactive",
 		"federation.identity_inactive", "federation.email_unverified", "federation.email_domain_mismatch",
-		"federation.provider_denied":
+		"federation.provider_denied", "federation.protocol_disabled", "federation.saml_unsolicited_denied",
+		"federation.directory_account_disabled", "federation.directory_account_locked":
 		status = http.StatusForbidden
 	case "federation.state_invalid", "federation.state_expired", "federation.nonce_mismatch",
 		"federation.redirect_mismatch", "federation.subject_mismatch":
 		status = http.StatusUnauthorized
-	case "federation.misconfigured", "federation.internal_error":
+	case "federation.misconfigured", "federation.internal_error", "federation.jit_failed":
 		status = http.StatusInternalServerError
 	case "federation.provider_unavailable", "federation.provider_contract", "federation.provider_timeout":
 		status = http.StatusBadGateway

@@ -58,6 +58,11 @@ type RuntimeAuthConfig struct {
 	// previous default provider/fail-closed identity-connection behavior;
 	// partial or malformed configuration fails load closed.
 	Federation RuntimeFederationConfig
+	// FederationProtocols resolves optional SAML/LDAP/SCIM protocol enable
+	// flags, connection allowlists, SAML SP defaults, and LDAP gateway
+	// configuration. All protocols are disabled by default; partial or
+	// malformed configuration fails load closed.
+	FederationProtocols RuntimeFederationProtocolConfig
 }
 
 // LoadRuntimeAuthConfig resolves auth runtime configuration env-over-file
@@ -123,6 +128,10 @@ func RuntimeAuthConfigFrom(file map[string]string) (RuntimeAuthConfig, error) {
 	if err != nil {
 		return RuntimeAuthConfig{}, err
 	}
+	protocolCfg, err := RuntimeFederationProtocolConfigFrom(file)
+	if err != nil {
+		return RuntimeAuthConfig{}, err
+	}
 	cfg := RuntimeAuthConfig{
 		Ceremony: ceremony.Config{
 			PasswordPepper: pepper,
@@ -148,6 +157,7 @@ func RuntimeAuthConfigFrom(file map[string]string) (RuntimeAuthConfig, error) {
 		PartnerParticipants:  providerCfg.PartnerParticipants,
 		Notifier:             notifierCfg,
 		Federation:           federationCfg,
+		FederationProtocols:  protocolCfg,
 	}
 	// Validate adapter configuration now (constructors perform no network
 	// I/O) so partially specified or malformed provider settings fail boot.

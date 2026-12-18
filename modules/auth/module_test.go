@@ -2,11 +2,41 @@ package auth_test
 
 import (
 	"context"
+	"net/http"
 	"testing"
 
+	"github.com/irovee/starter-base/httpx"
+
+	"github.com/irovee/irovee/app/harness"
 	"github.com/irovee/irovee/app/harness/harnesstest"
 	authmod "github.com/irovee/irovee/modules/auth"
+	"github.com/irovee/irovee/modules/auth/api"
 )
+
+// withGeneratedListClaims supplies verified generated-list read claims for
+// the direct OSS harness probes that exercise allowed list access.
+func withGeneratedListClaims(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if permission, ok := api.GeneratedListPermissionForPath(r.URL.Path); ok {
+			claims := &httpx.Claims{
+				TenantID:    "0198f1a4-7c0e-7a1a-8a1a-8a1a8a1a8a1a",
+				AppID:       "0198f1a4-7c0e-7b2b-8b2b-8b2b8b2b8b2b",
+				ScopeType:   "tenant",
+				Permissions: []string{permission},
+			}
+			claims.Subject = "0198f1a4-7c0e-7d4d-8d4d-8d4d8d4d8d4d"
+			r = r.WithContext(httpx.WithClaims(r.Context(), claims))
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func authModuleHarness(t *testing.T, mod *authmod.Module) harness.Module {
+	t.Helper()
+	hm := mod.HarnessModule()
+	hm.Routes = withGeneratedListClaims(hm.Routes)
+	return hm
+}
 
 // End to end on the shared scaffold: boot, migrate, seed, register,
 // serve, assert. Module code here is seed + assertions only.
@@ -26,7 +56,7 @@ func TestAuthEndToEnd(t *testing.T) {
 		ON CONFLICT DO NOTHING`); err != nil {
 		t.Fatalf("seed account: %v", err)
 	}
-	if err := fx.Harness.Register(mod.HarnessModule()); err != nil {
+	if err := fx.Harness.Register(authModuleHarness(t, mod)); err != nil {
 		t.Fatalf("register: %v", err)
 	}
 	fx.Serve(t)
@@ -75,7 +105,7 @@ func TestAuthBulkTablesEndToEnd(t *testing.T) {
 			t.Fatalf("seed bulk: %v", err)
 		}
 	}
-	if err := fx.Harness.Register(mod.HarnessModule()); err != nil {
+	if err := fx.Harness.Register(authModuleHarness(t, mod)); err != nil {
 		t.Fatalf("register: %v", err)
 	}
 	fx.Serve(t)

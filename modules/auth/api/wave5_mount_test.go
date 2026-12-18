@@ -53,14 +53,19 @@ func TestRoutesMountWave5AllGroupsAndKeepGeneratedLists(t *testing.T) {
 	h, _ := wave5RoutesHandler(t, nil)
 
 	// Generated list routes remain intact, including the two paths shared
-	// with the wave-5 partner admin surface.
+	// with the wave-5 partner admin surface. Generated list paths require
+	// verified claims with their explicit read permission.
 	for _, path := range []string{
 		"/v1/accounts?limit=5",
 		"/v1/partners",
 		"/v1/partner-admin-invites",
 		"/v1/tenant-domains?limit=5",
 	} {
-		rec := wave5Serve(h, http.MethodGet, path, "")
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		if path != "/v1/partners" && path != "/v1/partner-admin-invites" {
+			req = routeMountClaims(req, routeMountTenant, routeMountAccount)
+		}
+		rec := routeMountServe(h, req)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("GET %s = %d body=%s", path, rec.Code, rec.Body.String())
 		}
@@ -203,9 +208,15 @@ func TestRoutesWithoutSecretsSkipsPartnerMountsFailClosed(t *testing.T) {
 	pool := routeMountPool(t)
 	h := api.New(store.New(pool)).Routes()
 
-	// Existing generated lists remain intact.
+	// Existing generated lists remain intact. Generated list paths require
+	// verified claims with their explicit read permission; the partner admin
+	// shared paths keep their direct-mount generated list fallback.
 	for _, path := range []string{"/v1/accounts?limit=5", "/v1/partners", "/v1/partner-admin-invites"} {
-		rec := wave5Serve(h, http.MethodGet, path, "")
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		if path == "/v1/accounts?limit=5" {
+			req = routeMountClaims(req, routeMountTenant, routeMountAccount)
+		}
+		rec := routeMountServe(h, req)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("GET %s without secrets = %d body=%s", path, rec.Code, rec.Body.String())
 		}
@@ -235,6 +246,9 @@ func TestRoutesCORSExactOriginsMiddleware(t *testing.T) {
 
 	request := func(method, target, origin string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, target, nil)
+		if method != http.MethodOptions && strings.HasPrefix(target, "/v1/accounts") {
+			req = routeMountClaims(req, routeMountTenant, routeMountAccount)
+		}
 		if origin != "" {
 			req.Header.Set("Origin", origin)
 		}
@@ -281,14 +295,16 @@ func TestRoutesCORSExactOriginsMiddleware(t *testing.T) {
 	overridePool := routeMountPool(t)
 	override := api.NewWithConfig(store.New(overridePool), ceremony.Config{}, ceremony.WebAuthnConfig{},
 		"https://auth.example.test").WithCORSOrigins([]string{"https://explicit.example.test"}).Routes()
-	req := httptest.NewRequest(http.MethodGet, "/v1/accounts?limit=5", nil)
+	req := routeMountClaims(httptest.NewRequest(http.MethodGet, "/v1/accounts?limit=5", nil),
+		routeMountTenant, routeMountAccount)
 	req.Header.Set("Origin", "https://explicit.example.test")
 	rec = httptest.NewRecorder()
 	override.ServeHTTP(rec, req)
 	if rec.Header().Get("Access-Control-Allow-Origin") != "https://explicit.example.test" {
 		t.Fatalf("explicit origin allow = %q", rec.Header().Get("Access-Control-Allow-Origin"))
 	}
-	req = httptest.NewRequest(http.MethodGet, "/v1/accounts?limit=5", nil)
+	req = routeMountClaims(httptest.NewRequest(http.MethodGet, "/v1/accounts?limit=5", nil),
+		routeMountTenant, routeMountAccount)
 	req.Header.Set("Origin", allowed)
 	rec = httptest.NewRecorder()
 	override.ServeHTTP(rec, req)

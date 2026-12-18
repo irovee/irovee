@@ -43,9 +43,18 @@ package api
 // connection/domain/client rows and fail closed on invalid state. Connection
 // management routes under /v1/federation/connections and
 // /v1/identity-connections are always permission-wrapped.
+//
+// Generated Auth CRUD list routes (GET /v1/<resource> in api.gen.go) are
+// wrapped with the explicit generatedListRoutePermissions path table via
+// requireGeneratedListPermission. That guard is applied by the shared auth
+// route middleware so both the OSS Routes() mux and the EE tenant overlay
+// enforce the same exact path to permission mapping. Public surfaces,
+// Swagger docs, and method-specific wave-5 routes (including manage-only
+// mutations on shared list paths) remain governed by their existing wrappers.
 
 import (
 	"net/http"
+	"sort"
 	"strings"
 
 	"github.com/irovee/starter-base/httpx"
@@ -97,6 +106,39 @@ const (
 
 	PermissionIdentityConnectionRead   = "auth.identity_connection.read"
 	PermissionIdentityConnectionManage = "auth.identity_connection.manage"
+
+	// Generated Auth CRUD list route read permissions. Existing catalog
+	// read permissions are reused for generated list resources so the
+	// App catalog stays within its exact-string wire budget.
+	PermissionAccountRead                      = "auth.account.read"
+	PermissionAccountSecurity                  = "auth.account.security"
+	PermissionApiKeyRead                       = "auth.api_key.read"
+	PermissionApplicationRead                  = "auth.application.read"
+	PermissionAuditRead                        = "auth.audit.read"
+	PermissionAuthorizationPolicyRead          = "auth.authorization_policy.read"
+	PermissionAuthorizationVersionRead         = "auth.authorization_version.read"
+	PermissionClientRead                       = "auth.client.read"
+	PermissionConsentRead                      = "auth.consent.read"
+	PermissionDataSharingPolicyDefinitionRead  = "auth.data_sharing_policy_definition.read"
+	PermissionInvitationRead                   = "auth.invitation.read"
+	PermissionJwtKeyRead                       = "auth.jwt_key.read"
+	PermissionLegalEntityRead                  = "auth.legal_entity.read"
+	PermissionMfaPolicyRead                    = "auth.mfa_policy.read"
+	PermissionModuleRead                       = "auth.module.read"
+	PermissionOrganizationRead                 = "auth.organization.read"
+	PermissionOrganizationalUnitRead           = "auth.organizational_unit.read"
+	PermissionPartnerCustomerRead              = "auth.partner_customer.read"
+	PermissionPermissionCatalogRead            = "auth.permission_catalog.read"
+	PermissionPrincipalRoleScopeAssignmentRead = "auth.principal_role_scope_assignment.read"
+	PermissionRbacRead                         = "auth.rbac.read"
+	PermissionRegionalSettingsRead             = "auth.regional_settings.read"
+	PermissionRoleRead                         = "auth.role.read"
+	PermissionRolePermissionGrantRead          = "auth.role_permission_grant.read"
+	PermissionScopeRead                        = "auth.scope.read"
+	PermissionScopeHierarchyClosureRead        = "auth.scope_hierarchy_closure.read"
+	PermissionScopeNodeRead                    = "auth.scope_node.read"
+	PermissionSessionAdmin                     = "auth.session.admin"
+	PermissionTenantRead                       = "auth.tenant.read"
 )
 
 func writeRoutePermissionError(w http.ResponseWriter, status int, code, message string) {
@@ -165,6 +207,183 @@ func requireRoutePermissionByMethod(readPermission, managePermission string, nex
 		}
 		next(w, r)
 	}
+}
+
+// generatedListRoutePermissions is the explicit exact-path permission table
+// for the generated Auth CRUD list endpoints in api.gen.go (GET/HEAD
+// /v1/<resource>). Every generated list path has exactly one entry and maps
+// to an existing code-owned Auth catalog permission; related resources reuse
+// the narrowest existing read permission so the App catalog remains within
+// its exact-string wire budget.
+var generatedListRoutePermissions = map[string]string{
+	"/v1/access-tokens":                          PermissionSessionAdmin,
+	"/v1/accounts":                               PermissionAccountRead,
+	"/v1/account-identifiers":                    PermissionAccountRead,
+	"/v1/account-preferences":                    PermissionAccountRead,
+	"/v1/api-keys":                               PermissionApiKeyRead,
+	"/v1/app-custom-permission-definitions":      PermissionApplicationRead,
+	"/v1/app-identities":                         PermissionApplicationRead,
+	"/v1/app-identity-domains":                   PermissionApplicationRead,
+	"/v1/app-identity-operations":                PermissionApplicationRead,
+	"/v1/app-module-entitlements":                PermissionModuleEntitlementRead,
+	"/v1/app-product-bindings":                   PermissionApplicationRead,
+	"/v1/applications":                           PermissionApplicationRead,
+	"/v1/application-memberships":                PermissionApplicationRead,
+	"/v1/authentication-challenges":              PermissionAccountSecurity,
+	"/v1/authenticators":                         PermissionAccountSecurity,
+	"/v1/authorization-codes":                    PermissionSessionAdmin,
+	"/v1/authorization-scope-versions":           PermissionAuthorizationVersionRead,
+	"/v1/authorization-transactions":             PermissionAuthorizationPolicyRead,
+	"/v1/blocked-identifiers":                    PermissionAccountSecurity,
+	"/v1/brand-assets":                           PermissionBrandingRead,
+	"/v1/brand-base-domains":                     PermissionBrandingRead,
+	"/v1/brand-profiles":                         PermissionBrandingRead,
+	"/v1/brand-profile-versions":                 PermissionBrandingRead,
+	"/v1/breached-credential-events":             PermissionAccountSecurity,
+	"/v1/clients":                                PermissionClientRead,
+	"/v1/client-grants":                          PermissionClientRead,
+	"/v1/client-grant-scopes":                    PermissionClientRead,
+	"/v1/client-grant-types":                     PermissionClientRead,
+	"/v1/client-logout-uriss":                    PermissionClientRead,
+	"/v1/client-redirect-uriss":                  PermissionClientRead,
+	"/v1/client-scopes":                          PermissionClientRead,
+	"/v1/client-secrets":                         PermissionClientRead,
+	"/v1/client-settings":                        PermissionClientRead,
+	"/v1/client-tenant-bindings":                 PermissionClientRead,
+	"/v1/client-web-origins":                     PermissionClientRead,
+	"/v1/connections":                            PermissionFederationRead,
+	"/v1/connection-clients":                     PermissionFederationRead,
+	"/v1/connection-domains":                     PermissionFederationRead,
+	"/v1/consent-grants":                         PermissionConsentRead,
+	"/v1/csrf-tokens":                            PermissionSessionAdmin,
+	"/v1/custom-field-registry-definitions":      PermissionApplicationRead,
+	"/v1/custom-field-registry-versions":         PermissionApplicationRead,
+	"/v1/custom-lookup-option-registries":        PermissionApplicationRead,
+	"/v1/data-sharing-policy-definitions":        PermissionDataSharingPolicyDefinitionRead,
+	"/v1/device-codes":                           PermissionSessionAdmin,
+	"/v1/federated-identities":                   PermissionFederationRead,
+	"/v1/groups":                                 PermissionRbacRead,
+	"/v1/group-memberships":                      PermissionRbacRead,
+	"/v1/identity-connections":                   PermissionIdentityConnectionRead,
+	"/v1/identity-realms":                        PermissionApplicationRead,
+	"/v1/ip-risk-states":                         PermissionAccountSecurity,
+	"/v1/jwt-signing-keys":                       PermissionJwtKeyRead,
+	"/v1/legal-entities":                         PermissionLegalEntityRead,
+	"/v1/login-attempts":                         PermissionAuditRead,
+	"/v1/membership-invitations":                 PermissionInvitationRead,
+	"/v1/mfa-policies":                           PermissionMfaPolicyRead,
+	"/v1/mobile-codes":                           PermissionAccountSecurity,
+	"/v1/module-dependencies":                    PermissionModuleRead,
+	"/v1/module-entitlement-histories":           PermissionModuleEntitlementRead,
+	"/v1/module-permission-definitions":          PermissionModuleRead,
+	"/v1/module-purge-event-inboxs":              PermissionModulePurgeRead,
+	"/v1/module-purge-jobs":                      PermissionModulePurgeRead,
+	"/v1/module-purge-terminal-evidences":        PermissionModulePurgeRead,
+	"/v1/organizations":                          PermissionOrganizationRead,
+	"/v1/organization-connections":               PermissionOrganizationRead,
+	"/v1/organization-invitations":               PermissionOrganizationRead,
+	"/v1/organization-members":                   PermissionOrganizationRead,
+	"/v1/organization-member-roles":              PermissionOrganizationRead,
+	"/v1/organization-unit-relationships":        PermissionOrganizationalUnitRead,
+	"/v1/organizational-units":                   PermissionOrganizationalUnitRead,
+	"/v1/partner-customer-continuity-operations": PermissionPartnerCustomerRead,
+	"/v1/partner-entry-challenges":               PermissionPartnerAdminRead,
+	"/v1/partner-login-handoffs":                 PermissionPartnerAdminRead,
+	"/v1/partner-memberships":                    PermissionPartnerAdminRead,
+	"/v1/partner-onboarding-runs":                PermissionPartnerOnboardingRead,
+	"/v1/partner-public-signups":                 PermissionPartnerCustomerRead,
+	"/v1/partner-signup-sessions":                PermissionPartnerCustomerRead,
+	"/v1/password-histories":                     PermissionAccountSecurity,
+	"/v1/password-policies":                      PermissionAccountSecurity,
+	"/v1/password-reset-tokens":                  PermissionAccountSecurity,
+	"/v1/permission-catalog-versions":            PermissionPermissionCatalogRead,
+	"/v1/platform-memberships":                   PermissionPlatformAdminRead,
+	"/v1/platform-modules":                       PermissionModuleRead,
+	"/v1/principal-role-scope-assignments":       PermissionPrincipalRoleScopeAssignmentRead,
+	"/v1/provisioning-runs":                      PermissionModuleEntitlementRead,
+	"/v1/provisioning-step-receipts":             PermissionAuditRead,
+	"/v1/refresh-families":                       PermissionSessionAdmin,
+	"/v1/refresh-tokens":                         PermissionSessionAdmin,
+	"/v1/resource-servers":                       PermissionClientRead,
+	"/v1/resource-server-scopes":                 PermissionClientRead,
+	"/v1/review-event-dead-letters":              PermissionAuditRead,
+	"/v1/roles":                                  PermissionRoleRead,
+	"/v1/role-permission-grants":                 PermissionRolePermissionGrantRead,
+	"/v1/saga-commands":                          PermissionAuditRead,
+	"/v1/saga-histories":                         PermissionAuditRead,
+	"/v1/saga-runs":                              PermissionAuditRead,
+	"/v1/saga-steps":                             PermissionAuditRead,
+	"/v1/scopes":                                 PermissionScopeRead,
+	"/v1/scope-hierarchy-closures":               PermissionScopeHierarchyClosureRead,
+	"/v1/scope-nodes":                            PermissionScopeNodeRead,
+	"/v1/security-events":                        PermissionAuditRead,
+	"/v1/sessions":                               PermissionSessionAdmin,
+	"/v1/session-clients":                        PermissionSessionAdmin,
+	"/v1/support-delegated-sessions":             PermissionSupportDelegationRead,
+	"/v1/support-delegation-grants":              PermissionSupportDelegationRead,
+	"/v1/tenants":                                PermissionTenantRead,
+	"/v1/tenant-deletion-requests":               PermissionTenantDeletionRead,
+	"/v1/tenant-domains":                         PermissionTenantDomainRead,
+	"/v1/tenant-memberships":                     PermissionTenantMemberRead,
+	"/v1/tenant-module-entitlements":             PermissionModuleEntitlementRead,
+	"/v1/tenant-regional-settings":               PermissionRegionalSettingsRead,
+	"/v1/tenant-user-invites":                    PermissionTenantInviteRead,
+	"/v1/verification-codes":                     PermissionAccountSecurity,
+}
+
+// GeneratedListPermissionForPath returns the explicit read permission for a
+// generated Auth CRUD list path. Unknown paths return ("", false).
+func GeneratedListPermissionForPath(path string) (string, bool) {
+	permission, ok := generatedListRoutePermissions[strings.TrimSpace(path)]
+	return permission, ok
+}
+
+// GeneratedListPermissions returns the sorted, deduplicated permission codes
+// required by the generated Auth CRUD list route table.
+func GeneratedListPermissions() []string {
+	set := make(map[string]struct{}, len(generatedListRoutePermissions))
+	for _, permission := range generatedListRoutePermissions {
+		if permission != "" {
+			set[permission] = struct{}{}
+		}
+	}
+	permissions := make([]string, 0, len(set))
+	for permission := range set {
+		permissions = append(permissions, permission)
+	}
+	sort.Strings(permissions)
+	return permissions
+}
+
+// requireGeneratedListPermission wraps generated Auth CRUD list dispatch with
+// the explicit path permission table. Only GET/HEAD requests to mapped list
+// paths are guarded; OPTIONS preflight, public routes, Swagger docs, and
+// method-specific wave-5 mutations/subroutes pass through to their existing
+// handlers. Missing verified subject -> 401; missing exact permission -> 403;
+// platform_admin without jti -> 403 auth.platform_admin_invalid.
+func requireGeneratedListPermission(next http.Handler) http.Handler {
+	if next == nil {
+		next = http.NotFoundHandler()
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r == nil {
+			writeRoutePermissionError(w, http.StatusUnauthorized, "unauthorized", "authenticated user is required")
+			return
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			next.ServeHTTP(w, r)
+			return
+		}
+		permission, ok := generatedListRoutePermissions[r.URL.Path]
+		if !ok {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if !checkRoutePermission(w, r, permission) {
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // wave5RoutePermissionRule is one explicit method + path pattern permission

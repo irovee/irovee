@@ -61,9 +61,12 @@ func (h *Handler) MountCORS(mux *http.ServeMux, opts CORSHTTPOptions) {
 	mux.HandleFunc("OPTIONS /", ch.servePreflight)
 }
 
-// CORSMiddleware wraps next with exact CORS header emission and preflight
-// handling. Denied origins receive no Access-Control-Allow-Origin header;
-// OPTIONS still returns 204 (legacy behavior) without allow headers.
+// CORSMiddleware wraps next with exact CORS header emission, preflight
+// handling, and the generated-list route permission guard. Both OSS Routes()
+// and the EE tenant overlay compose this outermost middleware, so generated
+// Auth CRUD list routes are permission-checked in both runtimes. Denied
+// origins receive no Access-Control-Allow-Origin header; OPTIONS still
+// returns 204 (legacy behavior) without allow headers.
 func (h *Handler) CORSMiddleware(opts CORSHTTPOptions) func(http.Handler) http.Handler {
 	ch := newCORSHTTP(h, opts)
 	return func(next http.Handler) http.Handler {
@@ -77,7 +80,7 @@ func (h *Handler) CORSMiddleware(opts CORSHTTPOptions) func(http.Handler) http.H
 				return
 			}
 			if next != nil {
-				next.ServeHTTP(w, r)
+				requireGeneratedListPermission(next).ServeHTTP(w, r)
 			}
 		})
 	}

@@ -90,8 +90,11 @@ func TestRoutesMountWave2AndWave3WithGeneratedLists(t *testing.T) {
 	pool := routeMountPool(t)
 	h := api.New(store.New(pool)).Routes()
 
-	// Existing generated list route remains mounted.
-	rec := routeMountServe(h, httptest.NewRequest(http.MethodGet, "/v1/accounts?limit=5", nil))
+	// Existing generated list route remains mounted and requires its
+	// generated-list read permission.
+	rec := routeMountServe(h, routeMountClaims(
+		httptest.NewRequest(http.MethodGet, "/v1/accounts?limit=5", nil),
+		routeMountTenant, routeMountAccount))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /v1/accounts = %d body=%s", rec.Code, rec.Body.String())
 	}

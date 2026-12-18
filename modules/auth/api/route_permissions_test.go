@@ -16,7 +16,7 @@ import (
 )
 
 func wave5AllRoutePermissions() []string {
-	return []string{
+	permissions := []string{
 		api.PermissionPlatformAdminRead,
 		api.PermissionPlatformAdminManage,
 		api.PermissionTenantMemberRead,
@@ -47,6 +47,18 @@ func wave5AllRoutePermissions() []string {
 		api.PermissionIdentityConnectionRead,
 		api.PermissionIdentityConnectionManage,
 	}
+	seen := make(map[string]struct{}, len(permissions))
+	for _, permission := range permissions {
+		seen[permission] = struct{}{}
+	}
+	for _, permission := range api.GeneratedListPermissions() {
+		if _, ok := seen[permission]; ok {
+			continue
+		}
+		seen[permission] = struct{}{}
+		permissions = append(permissions, permission)
+	}
+	return permissions
 }
 
 func routePermissionErrorCode(t *testing.T, rec *httptest.ResponseRecorder) string {

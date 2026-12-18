@@ -33,16 +33,24 @@ type FederationProviderTokenRequest struct {
 	Code         string
 	RedirectURI  string
 	CodeVerifier string
+	// ID-token verification expectations. Issuer/JWKSURI fall back to the
+	// provider client configuration when omitted; Nonce is required for the
+	// federation authorization-code flow.
+	Issuer               string
+	JWKSURI              string
+	Nonce                string
+	RequireVerifiedEmail bool
 }
 
 // FederationProviderToken is the strict token endpoint response projection.
 type FederationProviderToken struct {
-	AccessToken  string
-	TokenType    string
-	ExpiresIn    int
-	Scope        string
-	IDToken      string
-	RefreshToken string
+	AccessToken   string
+	TokenType     string
+	ExpiresIn     int
+	Scope         string
+	IDToken       string
+	IDTokenClaims *FederationIDTokenClaims
+	RefreshToken  string
 }
 
 // FederationProviderUserinfoRequest carries the userinfo request inputs.
@@ -92,6 +100,7 @@ type FederationSecretResolver func(ctx context.Context, secretRef string) (strin
 type FederationProviderSettings struct {
 	MetadataURL     string
 	Issuer          string
+	JWKSURI         string
 	ClientID        string
 	ClientSecret    string
 	Scopes          []string

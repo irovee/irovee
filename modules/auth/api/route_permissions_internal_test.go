@@ -112,4 +112,102 @@ func TestRequireWave5RouteAccessFailsClosedOnUnmappedMutations(t *testing.T) {
 	if rec := do(http.MethodPost, "/v1/tenant-members", admin); rec.Code != http.StatusNoContent || nextCalls != 5 {
 		t.Fatalf("mapped mutation platform admin with jti = %d calls=%d", rec.Code, nextCalls)
 	}
+
+	// Public federation ceremony mutations stay open without claims.
+	for _, path := range []string{"/v1/federation/login", "/v1/federation/start", "/v1/federation/callback"} {
+		method := http.MethodPost
+		if path == "/v1/federation/callback" {
+			method = http.MethodGet
+		}
+		if rec := do(method, path, nil); rec.Code != http.StatusNoContent {
+			t.Fatalf("public federation route %s %s = %d", method, path, rec.Code)
+		}
+		nextCalls++
+	}
+	// Newly mapped federation/identity connection mutations fail closed when
+	// unmapped, require exact permission when mapped, and allow platform-admin
+	// jti bypass.
+	if rec := do(http.MethodPost, "/v1/federation/connections/abc/unmapped", routePermissionClaims(t, "user-1", "auth.*")); rec.Code != http.StatusForbidden {
+		t.Fatalf("unmapped federation mutation = %d", rec.Code)
+	}
+	if rec := do(http.MethodPost, "/v1/federation/connections", routePermissionClaims(t, "user-1", PermissionFederationRead)); rec.Code != http.StatusForbidden {
+		t.Fatalf("federation manage with read permission = %d", rec.Code)
+	}
+	if rec := do(http.MethodPost, "/v1/federation/connections", routePermissionClaims(t, "user-1", PermissionFederationManage)); rec.Code != http.StatusNoContent {
+		t.Fatalf("federation manage with manage permission = %d", rec.Code)
+	}
+	nextCalls++
+	fedAdmin := routePermissionClaims(t, "user-1")
+	fedAdmin.PlatformAdmin = true
+	if rec := do(http.MethodGet, "/v1/identity-connections", fedAdmin); rec.Code != http.StatusForbidden {
+		t.Fatalf("identity connection platform admin without jti = %d", rec.Code)
+	}
+	fedAdmin.ID = "jti-3"
+	if rec := do(http.MethodGet, "/v1/identity-connections", fedAdmin); rec.Code != http.StatusNoContent {
+		t.Fatalf("identity connection platform admin with jti = %d", rec.Code)
+	}
+	nextCalls++
+}
+
+func TestWave5FederationAndIdentityConnectionPermissionTable(t *testing.T) {
+	const id = "0198f1a4-7c0e-7a1a-8a1a-8a1a8a1a8a1a"
+	cases := []struct {
+		method, path string
+		permission   string
+		public       bool
+	}{
+		// Public federation login ceremony routes.
+		{http.MethodPost, "/v1/federation/login", "", true},
+		{http.MethodPost, "/v1/federation/start", "", true},
+		{http.MethodGet, "/v1/federation/callback", "", true},
+		{http.MethodPost, "/v1/federation/callback", "", true},
+		// Provider connection management.
+		{http.MethodGet, "/v1/federation/connections", PermissionFederationRead, false},
+		{http.MethodHead, "/v1/federation/connections", PermissionFederationRead, false},
+		{http.MethodPost, "/v1/federation/connections", PermissionFederationManage, false},
+		{http.MethodGet, "/v1/federation/connections/" + id, PermissionFederationRead, false},
+		{http.MethodPatch, "/v1/federation/connections/" + id, PermissionFederationManage, false},
+		{http.MethodPost, "/v1/federation/connections/" + id + "/enable", PermissionFederationManage, false},
+		{http.MethodPost, "/v1/federation/connections/" + id + "/disable", PermissionFederationManage, false},
+		{http.MethodGet, "/v1/federation/connections/" + id + "/clients", PermissionFederationRead, false},
+		{http.MethodPost, "/v1/federation/connections/" + id + "/clients", PermissionFederationManage, false},
+		{http.MethodPost, "/v1/federation/connections/" + id + "/clients/" + id + "/enable", PermissionFederationManage, false},
+		{http.MethodPost, "/v1/federation/connections/" + id + "/clients/" + id + "/disable", PermissionFederationManage, false},
+		{http.MethodDelete, "/v1/federation/connections/" + id + "/clients/" + id, PermissionFederationManage, false},
+		{http.MethodGet, "/v1/federation/connections/" + id + "/domains", PermissionFederationRead, false},
+		{http.MethodPost, "/v1/federation/connections/" + id + "/domains", PermissionFederationManage, false},
+		{http.MethodPost, "/v1/federation/connections/" + id + "/domains/" + id + "/verify", PermissionFederationManage, false},
+		{http.MethodPost, "/v1/federation/connections/" + id + "/domains/" + id + "/revoke", PermissionFederationManage, false},
+		{http.MethodDelete, "/v1/federation/connections/" + id + "/domains/" + id, PermissionFederationManage, false},
+		// Identity connection management.
+		{http.MethodGet, "/v1/identity-connections", PermissionIdentityConnectionRead, false},
+		{http.MethodHead, "/v1/identity-connections", PermissionIdentityConnectionRead, false},
+		{http.MethodPost, "/v1/identity-connections", PermissionIdentityConnectionManage, false},
+		{http.MethodGet, "/v1/identity-connections/" + id, PermissionIdentityConnectionRead, false},
+		{http.MethodPatch, "/v1/identity-connections/" + id, PermissionIdentityConnectionManage, false},
+		{http.MethodPost, "/v1/identity-connections/" + id + "/enable", PermissionIdentityConnectionManage, false},
+		{http.MethodPost, "/v1/identity-connections/" + id + "/disable", PermissionIdentityConnectionManage, false},
+		{http.MethodGet, "/v1/identity-connections/" + id + "/domains", PermissionIdentityConnectionRead, false},
+		{http.MethodPost, "/v1/identity-connections/" + id + "/domains", PermissionIdentityConnectionManage, false},
+		{http.MethodPost, "/v1/identity-connections/" + id + "/domains/" + id + "/verify", PermissionIdentityConnectionManage, false},
+		{http.MethodPost, "/v1/identity-connections/" + id + "/domains/" + id + "/revoke", PermissionIdentityConnectionManage, false},
+		{http.MethodDelete, "/v1/identity-connections/" + id + "/domains/" + id, PermissionIdentityConnectionManage, false},
+	}
+	for _, tc := range cases {
+		permission, public, found := wave5RoutePermissionFor(tc.method, tc.path)
+		if !found || permission != tc.permission || public != tc.public {
+			t.Fatalf("permission mapping %s %s = (%q, public=%t, found=%t), want (%q, public=%t, found=true)",
+				tc.method, tc.path, permission, public, found, tc.permission, tc.public)
+		}
+	}
+	// Unknown mutations under the federation/identity-connection prefixes stay
+	// unmapped so the catch-all fails closed.
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodPost, "/v1/federation/connections/" + id + "/unknown"},
+		{http.MethodDelete, "/v1/identity-connections/" + id + "/unknown"},
+	} {
+		if permission, public, found := wave5RoutePermissionFor(tc.method, tc.path); found || public || permission != "" {
+			t.Fatalf("unexpected mapping for %s %s: permission=%q public=%t found=%t", tc.method, tc.path, permission, public, found)
+		}
+	}
 }

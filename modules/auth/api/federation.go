@@ -7,6 +7,11 @@ package api
 // selectors (tenant_id, partner_id, realm_id, application_id, app_id, user_id)
 // are rejected. Tenant/realm/application authority derives exclusively from
 // stored connection/domain/client rows and provider-verified claims.
+//
+// These login ceremony routes are protocol-public: they never require an edge
+// bearer or route permission, and fail closed on invalid/expired/replayed
+// state, nonce or redirect mismatches. The admin connection management routes
+// live in identityconnection.go and stay permission-wrapped.
 
 import (
 	"net/http"
@@ -49,8 +54,19 @@ func (h *Handler) MountFederation(mux *http.ServeMux, options ...FederationHTTPO
 	}
 	svc := opts.Service
 	if svc == nil {
+		provider := opts.Provider
+		if provider == nil {
+			// Default to the strict HTTP provider client (construction performs
+			// no network I/O) so mounted federation ceremony routes are usable
+			// without a separate provider adapter injection.
+			builtProvider, err := ceremony.NewHTTPFederationProviderClient(ceremony.HTTPFederationProviderConfig{})
+			if err != nil {
+				return
+			}
+			provider = builtProvider
+		}
 		built, err := ceremony.NewFederationService(h.store, ceremony.FederationServiceOptions{
-			Config: cfg, Provider: opts.Provider,
+			Config: cfg, Provider: provider,
 			IdentityProviderResolver: opts.IdentityProviderResolver,
 			SecretResolver:           opts.SecretResolver,
 			StateTTL:                 opts.StateTTL, Now: opts.Now,

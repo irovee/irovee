@@ -4,10 +4,15 @@ package api
 // handlers in the pilot style). Mounted explicitly via
 // MountIdentityConnection; generated routes are untouched.
 //
-// Tenant/application/realm authority comes exclusively from authenticated
-// httpx Claims in request context. Request bodies are decoded strictly;
-// authority fields (tenant_id, partner_id, realm_id, application_id, app_id,
-// tenant_slug, user_id) and authority query selectors are rejected.
+// Every route is wrapped with an explicit route-level permission:
+// /v1/federation/connections* reads require auth.federation.read and mutations
+// require auth.federation.manage; /v1/identity-connections* reads require
+// auth.identity_connection.read and mutations require
+// auth.identity_connection.manage. Tenant/application/realm authority comes
+// exclusively from authenticated httpx Claims in request context. Request
+// bodies are decoded strictly; authority fields (tenant_id, partner_id,
+// realm_id, application_id, app_id, tenant_slug, user_id) and authority query
+// selectors are rejected.
 
 import (
 	"bytes"
@@ -82,35 +87,35 @@ func (h *Handler) MountIdentityConnection(mux *http.ServeMux, options ...Identit
 	}
 
 	// Provider connections (auth.connections + connection_clients/domains).
-	mux.HandleFunc("POST /v1/federation/connections", ich.createProviderConnection)
-	mux.HandleFunc("GET /v1/federation/connections", ich.listProviderConnections)
-	mux.HandleFunc("GET /v1/federation/connections/{id}", ich.getProviderConnection)
-	mux.HandleFunc("PATCH /v1/federation/connections/{id}", ich.updateProviderConnection)
-	mux.HandleFunc("POST /v1/federation/connections/{id}/enable", ich.enableProviderConnection)
-	mux.HandleFunc("POST /v1/federation/connections/{id}/disable", ich.disableProviderConnection)
-	mux.HandleFunc("GET /v1/federation/connections/{id}/clients", ich.listProviderConnectionClients)
-	mux.HandleFunc("POST /v1/federation/connections/{id}/clients", ich.addProviderConnectionClient)
-	mux.HandleFunc("POST /v1/federation/connections/{id}/clients/{clientID}/enable", ich.enableProviderConnectionClient)
-	mux.HandleFunc("POST /v1/federation/connections/{id}/clients/{clientID}/disable", ich.disableProviderConnectionClient)
-	mux.HandleFunc("DELETE /v1/federation/connections/{id}/clients/{clientID}", ich.removeProviderConnectionClient)
-	mux.HandleFunc("GET /v1/federation/connections/{id}/domains", ich.listProviderConnectionDomains)
-	mux.HandleFunc("POST /v1/federation/connections/{id}/domains", ich.addProviderConnectionDomain)
-	mux.HandleFunc("POST /v1/federation/connections/{id}/domains/{domainID}/verify", ich.verifyProviderConnectionDomain)
-	mux.HandleFunc("POST /v1/federation/connections/{id}/domains/{domainID}/revoke", ich.revokeProviderConnectionDomain)
-	mux.HandleFunc("DELETE /v1/federation/connections/{id}/domains/{domainID}", ich.deleteProviderConnectionDomain)
+	mux.HandleFunc("POST /v1/federation/connections", requireRoutePermission(PermissionFederationManage, ich.createProviderConnection))
+	mux.HandleFunc("GET /v1/federation/connections", requireRoutePermission(PermissionFederationRead, ich.listProviderConnections))
+	mux.HandleFunc("GET /v1/federation/connections/{id}", requireRoutePermission(PermissionFederationRead, ich.getProviderConnection))
+	mux.HandleFunc("PATCH /v1/federation/connections/{id}", requireRoutePermission(PermissionFederationManage, ich.updateProviderConnection))
+	mux.HandleFunc("POST /v1/federation/connections/{id}/enable", requireRoutePermission(PermissionFederationManage, ich.enableProviderConnection))
+	mux.HandleFunc("POST /v1/federation/connections/{id}/disable", requireRoutePermission(PermissionFederationManage, ich.disableProviderConnection))
+	mux.HandleFunc("GET /v1/federation/connections/{id}/clients", requireRoutePermission(PermissionFederationRead, ich.listProviderConnectionClients))
+	mux.HandleFunc("POST /v1/federation/connections/{id}/clients", requireRoutePermission(PermissionFederationManage, ich.addProviderConnectionClient))
+	mux.HandleFunc("POST /v1/federation/connections/{id}/clients/{clientID}/enable", requireRoutePermission(PermissionFederationManage, ich.enableProviderConnectionClient))
+	mux.HandleFunc("POST /v1/federation/connections/{id}/clients/{clientID}/disable", requireRoutePermission(PermissionFederationManage, ich.disableProviderConnectionClient))
+	mux.HandleFunc("DELETE /v1/federation/connections/{id}/clients/{clientID}", requireRoutePermission(PermissionFederationManage, ich.removeProviderConnectionClient))
+	mux.HandleFunc("GET /v1/federation/connections/{id}/domains", requireRoutePermission(PermissionFederationRead, ich.listProviderConnectionDomains))
+	mux.HandleFunc("POST /v1/federation/connections/{id}/domains", requireRoutePermission(PermissionFederationManage, ich.addProviderConnectionDomain))
+	mux.HandleFunc("POST /v1/federation/connections/{id}/domains/{domainID}/verify", requireRoutePermission(PermissionFederationManage, ich.verifyProviderConnectionDomain))
+	mux.HandleFunc("POST /v1/federation/connections/{id}/domains/{domainID}/revoke", requireRoutePermission(PermissionFederationManage, ich.revokeProviderConnectionDomain))
+	mux.HandleFunc("DELETE /v1/federation/connections/{id}/domains/{domainID}", requireRoutePermission(PermissionFederationManage, ich.deleteProviderConnectionDomain))
 
 	// Canonical identity connections (auth.identity_connections).
-	mux.HandleFunc("POST /v1/identity-connections", ich.createIdentityConnection)
-	mux.HandleFunc("GET /v1/identity-connections", ich.listIdentityConnections)
-	mux.HandleFunc("GET /v1/identity-connections/{id}", ich.getIdentityConnection)
-	mux.HandleFunc("PATCH /v1/identity-connections/{id}", ich.updateIdentityConnection)
-	mux.HandleFunc("POST /v1/identity-connections/{id}/enable", ich.enableIdentityConnection)
-	mux.HandleFunc("POST /v1/identity-connections/{id}/disable", ich.disableIdentityConnection)
-	mux.HandleFunc("GET /v1/identity-connections/{id}/domains", ich.listIdentityConnectionDomains)
-	mux.HandleFunc("POST /v1/identity-connections/{id}/domains", ich.addIdentityConnectionDomain)
-	mux.HandleFunc("POST /v1/identity-connections/{id}/domains/{domainID}/verify", ich.verifyIdentityConnectionDomain)
-	mux.HandleFunc("POST /v1/identity-connections/{id}/domains/{domainID}/revoke", ich.revokeIdentityConnectionDomain)
-	mux.HandleFunc("DELETE /v1/identity-connections/{id}/domains/{domainID}", ich.deleteIdentityConnectionDomain)
+	mux.HandleFunc("POST /v1/identity-connections", requireRoutePermission(PermissionIdentityConnectionManage, ich.createIdentityConnection))
+	mux.HandleFunc("GET /v1/identity-connections", requireRoutePermission(PermissionIdentityConnectionRead, ich.listIdentityConnections))
+	mux.HandleFunc("GET /v1/identity-connections/{id}", requireRoutePermission(PermissionIdentityConnectionRead, ich.getIdentityConnection))
+	mux.HandleFunc("PATCH /v1/identity-connections/{id}", requireRoutePermission(PermissionIdentityConnectionManage, ich.updateIdentityConnection))
+	mux.HandleFunc("POST /v1/identity-connections/{id}/enable", requireRoutePermission(PermissionIdentityConnectionManage, ich.enableIdentityConnection))
+	mux.HandleFunc("POST /v1/identity-connections/{id}/disable", requireRoutePermission(PermissionIdentityConnectionManage, ich.disableIdentityConnection))
+	mux.HandleFunc("GET /v1/identity-connections/{id}/domains", requireRoutePermission(PermissionIdentityConnectionRead, ich.listIdentityConnectionDomains))
+	mux.HandleFunc("POST /v1/identity-connections/{id}/domains", requireRoutePermission(PermissionIdentityConnectionManage, ich.addIdentityConnectionDomain))
+	mux.HandleFunc("POST /v1/identity-connections/{id}/domains/{domainID}/verify", requireRoutePermission(PermissionIdentityConnectionManage, ich.verifyIdentityConnectionDomain))
+	mux.HandleFunc("POST /v1/identity-connections/{id}/domains/{domainID}/revoke", requireRoutePermission(PermissionIdentityConnectionManage, ich.revokeIdentityConnectionDomain))
+	mux.HandleFunc("DELETE /v1/identity-connections/{id}/domains/{domainID}", requireRoutePermission(PermissionIdentityConnectionManage, ich.deleteIdentityConnectionDomain))
 }
 
 func identityConnectionWriteJSON(w http.ResponseWriter, status int, v any) {

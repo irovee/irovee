@@ -30,12 +30,18 @@ const (
 
 // HTTPFederationProviderConfig configures the strict HTTP provider client.
 type HTTPFederationProviderConfig struct {
-	MetadataURL      string
-	Timeout          time.Duration
-	ClientID         string
-	ClientSecret     string
-	MaxResponseBytes int64
-	Transport        http.RoundTripper
+	MetadataURL         string
+	Timeout             time.Duration
+	ClientID            string
+	ClientSecret        string
+	MaxResponseBytes    int64
+	Transport           http.RoundTripper
+	Issuer              string
+	JWKSURI             string
+	IDTokenClockSkew    time.Duration
+	IDTokenJWKSCacheTTL time.Duration
+	Now                 func() time.Time
+	FetchJWKS           func(ctx context.Context, jwksURI string) ([]byte, error)
 }
 
 // HTTPFederationProviderClient implements FederationProviderPort.
@@ -45,6 +51,11 @@ type HTTPFederationProviderClient struct {
 	clientID         string
 	clientSecret     string
 	maxResponseBytes int64
+	issuer           string
+	jwksURI          string
+	idTokenClockSkew time.Duration
+	idTokenNow       func() time.Time
+	jwks             *federationJWKSCache
 }
 
 // Compile-time port assertions.
@@ -78,6 +89,39 @@ func NewHTTPFederationProviderClient(cfg HTTPFederationProviderConfig) (*HTTPFed
 			return nil, federationErrCause("federation.misconfigured", "provider metadata URL is invalid", err)
 		}
 	}
+	issuer := strings.TrimSpace(cfg.Issuer)
+	if issuer != "" {
+		if err := validateFederationProviderURL(issuer); err != nil {
+			return nil, federationErrCause("federation.misconfigured", "provider issuer URL is invalid", err)
+		}
+	}
+	jwksURI := strings.TrimSpace(cfg.JWKSURI)
+	if jwksURI != "" {
+		if err := validateFederationProviderURL(jwksURI); err != nil {
+			return nil, federationErrCause("federation.misconfigured", "provider jwks URL is invalid", err)
+		}
+	}
+	clockSkew := cfg.IDTokenClockSkew
+	if clockSkew < 0 {
+		return nil, federationErr("federation.misconfigured", "provider id_token clock skew must not be negative")
+	}
+	if clockSkew > maxFederationIDTokenClockSkew {
+		return nil, federationErr("federation.misconfigured", "provider id_token clock skew exceeds bound")
+	}
+	if clockSkew == 0 {
+		clockSkew = defaultFederationIDTokenClockSkew
+	}
+	cacheTTL := cfg.IDTokenJWKSCacheTTL
+	if cacheTTL < 0 {
+		return nil, federationErr("federation.misconfigured", "provider jwks cache TTL must not be negative")
+	}
+	if cacheTTL == 0 {
+		cacheTTL = defaultFederationJWKSCacheTTL
+	}
+	now := cfg.Now
+	if now == nil {
+		now = func() time.Time { return time.Now().UTC() }
+	}
 	hc := &http.Client{
 		Timeout: timeout,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
@@ -85,13 +129,27 @@ func NewHTTPFederationProviderClient(cfg HTTPFederationProviderConfig) (*HTTPFed
 		},
 		Transport: cfg.Transport,
 	}
-	return &HTTPFederationProviderClient{
+	client := &HTTPFederationProviderClient{
 		httpClient:       hc,
 		metadataURL:      metadataURL,
 		clientID:         strings.TrimSpace(cfg.ClientID),
 		clientSecret:     strings.TrimSpace(cfg.ClientSecret),
 		maxResponseBytes: maxBytes,
-	}, nil
+		issuer:           issuer,
+		jwksURI:          jwksURI,
+		idTokenClockSkew: clockSkew,
+		idTokenNow:       now,
+	}
+	fetchJWKS := cfg.FetchJWKS
+	if fetchJWKS == nil {
+		fetchJWKS = func(ctx context.Context, uri string) ([]byte, error) {
+			return client.doProviderRequest(ctx, http.MethodGet, uri, nil, "", "")
+		}
+	}
+	client.jwks = newFederationJWKSCache(federationJWKSCacheConfig{
+		ttl: cacheTTL, now: now, fetch: fetchJWKS,
+	})
+	return client, nil
 }
 
 func validateFederationProviderURL(raw string) error {
@@ -276,8 +334,29 @@ func (c *HTTPFederationProviderClient) ExchangeCode(ctx context.Context, req Fed
 	}
 	code := strings.TrimSpace(req.Code)
 	redirectURI := strings.TrimSpace(req.RedirectURI)
-	if code == "" || redirectURI == "" || clientID == "" || clientSecret == "" {
+	expectedNonce := strings.TrimSpace(req.Nonce)
+	if code == "" || redirectURI == "" || clientID == "" || clientSecret == "" || expectedNonce == "" {
 		return FederationProviderToken{}, federationErr("federation.provider_contract", "provider token request is incomplete")
+	}
+	issuer := strings.TrimSpace(req.Issuer)
+	if issuer == "" {
+		issuer = c.issuer
+	}
+	if issuer == "" {
+		return FederationProviderToken{}, federationErr("federation.misconfigured", "provider id_token issuer is not configured")
+	}
+	if err := validateFederationProviderURL(issuer); err != nil {
+		return FederationProviderToken{}, federationErrCause("federation.provider_contract", "provider id_token issuer is invalid", err)
+	}
+	jwksURI := strings.TrimSpace(req.JWKSURI)
+	if jwksURI == "" {
+		jwksURI = c.jwksURI
+	}
+	if jwksURI == "" {
+		return FederationProviderToken{}, federationErr("federation.misconfigured", "provider id_token jwks URI is not configured")
+	}
+	if err := validateFederationProviderURL(jwksURI); err != nil {
+		return FederationProviderToken{}, federationErrCause("federation.provider_contract", "provider id_token jwks URL is invalid", err)
 	}
 	form := url.Values{}
 	form.Set("grant_type", "authorization_code")
@@ -308,10 +387,23 @@ func (c *HTTPFederationProviderClient) ExchangeCode(ctx context.Context, req Fed
 	if doc.ExpiresIn < 0 {
 		return FederationProviderToken{}, federationErr("federation.provider_contract", "provider token expires_in is invalid")
 	}
+	idToken := strings.TrimSpace(doc.IDToken)
+	if idToken == "" {
+		return FederationProviderToken{}, federationErr("federation.provider_contract", "provider token response is missing id_token")
+	}
+	claims, err := verifyFederationIDToken(ctx, c.jwks, idToken, federationIDTokenExpectations{
+		Issuer: issuer, ClientID: clientID, JWKSURI: jwksURI,
+		Nonce: expectedNonce, RequireNonce: true,
+		RequireVerifiedEmail: req.RequireVerifiedEmail,
+	}, c.idTokenNow, c.idTokenClockSkew)
+	if err != nil {
+		return FederationProviderToken{}, err
+	}
 	return FederationProviderToken{
 		AccessToken: access, TokenType: tokenType, ExpiresIn: doc.ExpiresIn,
-		Scope: strings.TrimSpace(doc.Scope), IDToken: strings.TrimSpace(doc.IDToken),
-		RefreshToken: strings.TrimSpace(doc.RefreshToken),
+		Scope: strings.TrimSpace(doc.Scope), IDToken: idToken,
+		IDTokenClaims: &claims,
+		RefreshToken:  strings.TrimSpace(doc.RefreshToken),
 	}, nil
 }
 

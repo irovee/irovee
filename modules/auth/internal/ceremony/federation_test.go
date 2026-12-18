@@ -1,7 +1,6 @@
 package ceremony_test
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -33,9 +32,15 @@ func newFederationMockIdP(t *testing.T) *federationMockIdP {
 		t: t, subject: "subject-1", email: "link@example.test",
 		emailVerified: true, name: "Federated User",
 	}
+	idTokenKey := fedIDTokenTestRSAKey(t, 2048)
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/jwks":
+			w.Header().Set("content-type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"keys": []map[string]any{fedIDTokenTestRSAJWK("mock-idp-key", &idTokenKey.PublicKey)},
+			})
 		case "/.well-known/openid-configuration":
 			w.Header().Set("content-type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -66,10 +71,15 @@ func newFederationMockIdP(t *testing.T) *federationMockIdP {
 			idp.tokenCalls++
 			nonce := idp.nonce
 			subject := idp.subject
+			email := idp.email
+			emailVerified := idp.emailVerified
 			idp.mu.Unlock()
-			payload, _ := json.Marshal(map[string]any{"nonce": nonce, "sub": subject})
-			header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none"}`))
-			idToken := header + "." + base64.RawURLEncoding.EncodeToString(payload) + ".sig"
+			now := time.Now().UTC()
+			idToken := fedIDTokenTestSignRSA(t, "mock-idp-key", map[string]any{
+				"iss": srv.URL, "sub": subject, "aud": "provider-client",
+				"exp": now.Add(5 * time.Minute).Unix(), "iat": now.Add(-time.Second).Unix(),
+				"nonce": nonce, "email": email, "email_verified": emailVerified,
+			}, idTokenKey)
 			w.Header().Set("content-type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"access_token": "provider-access-secret", "token_type": "Bearer",

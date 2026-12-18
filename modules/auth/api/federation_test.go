@@ -2,8 +2,13 @@ package api_test
 
 import (
 	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -94,8 +99,18 @@ func fedAPIPool(t *testing.T) (*pgxpool.Pool, *store.Store) {
 }
 
 func fedAPIClaimsRequest(req *http.Request, tenantID, subject string) *http.Request {
+	return fedAPIClaimsRequestWithPermissions(req, tenantID, subject, []string{
+		api.PermissionFederationRead,
+		api.PermissionFederationManage,
+		api.PermissionIdentityConnectionRead,
+		api.PermissionIdentityConnectionManage,
+	})
+}
+
+func fedAPIClaimsRequestWithPermissions(req *http.Request, tenantID, subject string, permissions []string) *http.Request {
 	claims := &httpx.Claims{
 		TenantID: tenantID, AppID: fedAPIApp, RealmID: fedAPIRealm, ScopeType: "tenant",
+		Permissions: append([]string(nil), permissions...),
 	}
 	claims.Subject = subject
 	return req.WithContext(httpx.WithClaims(req.Context(), claims))
@@ -118,11 +133,46 @@ func fedAPIJSONRequest(method, target, body string) *http.Request {
 type fedAPIMockIdP struct {
 	mu    sync.Mutex
 	nonce string
+	key   *rsa.PrivateKey
+}
+
+const fedAPIMockIdPKeyID = "api-idp-rsa-1"
+
+func (i *fedAPIMockIdP) idToken(issuer, nonce string) (string, error) {
+	header, err := json.Marshal(map[string]any{"alg": "RS256", "kid": fedAPIMockIdPKeyID, "typ": "JWT"})
+	if err != nil {
+		return "", err
+	}
+	now := time.Now().UTC()
+	payload, err := json.Marshal(map[string]any{
+		"iss":            issuer,
+		"sub":            "api-subject",
+		"aud":            "api-provider-client",
+		"exp":            now.Add(5 * time.Minute).Unix(),
+		"iat":            now.Add(-10 * time.Second).Unix(),
+		"nonce":          nonce,
+		"email":          "apiuser@example.test",
+		"email_verified": true,
+	})
+	if err != nil {
+		return "", err
+	}
+	signingInput := base64.RawURLEncoding.EncodeToString(header) + "." + base64.RawURLEncoding.EncodeToString(payload)
+	digest := sha256.Sum256([]byte(signingInput))
+	sig, err := rsa.SignPKCS1v15(rand.Reader, i.key, crypto.SHA256, digest[:])
+	if err != nil {
+		return "", err
+	}
+	return signingInput + "." + base64.RawURLEncoding.EncodeToString(sig), nil
 }
 
 func newFedAPIMockIdP(t *testing.T) (*fedAPIMockIdP, *httptest.Server) {
 	t.Helper()
-	idp := &fedAPIMockIdP{}
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate idp rsa key: %v", err)
+	}
+	idp := &fedAPIMockIdP{key: key}
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -135,6 +185,15 @@ func newFedAPIMockIdP(t *testing.T) (*fedAPIMockIdP, *httptest.Server) {
 				"userinfo_endpoint":      srv.URL + "/userinfo",
 				"jwks_uri":               srv.URL + "/jwks",
 			})
+		case "/jwks":
+			w.Header().Set("content-type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"keys": []map[string]any{{
+					"kty": "RSA", "use": "sig", "alg": "RS256", "kid": fedAPIMockIdPKeyID,
+					"n": base64.RawURLEncoding.EncodeToString(idp.key.PublicKey.N.Bytes()),
+					"e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(idp.key.PublicKey.E)).Bytes()),
+				}},
+			})
 		case "/token":
 			if err := r.ParseForm(); err != nil {
 				http.Error(w, "bad form", http.StatusBadRequest)
@@ -143,9 +202,11 @@ func newFedAPIMockIdP(t *testing.T) (*fedAPIMockIdP, *httptest.Server) {
 			idp.mu.Lock()
 			nonce := idp.nonce
 			idp.mu.Unlock()
-			payload, _ := json.Marshal(map[string]any{"nonce": nonce, "sub": "api-subject"})
-			header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none"}`))
-			idToken := header + "." + base64.RawURLEncoding.EncodeToString(payload) + ".sig"
+			idToken, err := idp.idToken(srv.URL, nonce)
+			if err != nil {
+				http.Error(w, "token signing failed", http.StatusInternalServerError)
+				return
+			}
 			w.Header().Set("content-type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"access_token": "api-provider-access", "token_type": "Bearer",
@@ -184,6 +245,67 @@ func TestFederationHTTPConnectionManagementPayloadAuthorityRejectionAndFlow(t *t
 	handler.MountFederation(mux, api.FederationHTTPOptions{
 		Ceremony: ceremony.Config{TokenSecret: fedAPISecret}, Provider: providerClient,
 	})
+
+	// Federation ceremony start is public; connection management requires
+	// verified subject + exact permission, with platform-admin jti bypass.
+	if rec := fedAPIServe(mux, fedAPIJSONRequest(http.MethodPost, "/v1/federation/start", `{}`)); rec.Code != http.StatusBadRequest || routePermissionErrorCode(t, rec) != "federation.invalid_request" {
+		t.Fatalf("federation start without claims = %d body=%s", rec.Code, rec.Body.String())
+	}
+	withPerms := func(method, target, body string, permissions ...string) *http.Request {
+		return fedAPIClaimsRequestWithPermissions(fedAPIJSONRequest(method, target, body), fedAPITenant, fedAPISubject, permissions)
+	}
+	for _, tc := range []struct {
+		name, method, path, body string
+	}{
+		{"provider connection list", http.MethodGet, "/v1/federation/connections", ""},
+		{"provider connection create", http.MethodPost, "/v1/federation/connections", `{}`},
+		{"provider connection update", http.MethodPatch, "/v1/federation/connections/" + fedAPITenant, `{}`},
+		{"identity connection list", http.MethodGet, "/v1/identity-connections", ""},
+		{"identity connection create", http.MethodPost, "/v1/identity-connections", `{}`},
+		{"identity connection update", http.MethodPatch, "/v1/identity-connections/" + fedAPITenant, `{}`},
+	} {
+		rec := fedAPIServe(mux, withPerms(tc.method, tc.path, tc.body))
+		if rec.Code != http.StatusForbidden || routePermissionErrorCode(t, rec) != "auth.permission_denied" {
+			t.Fatalf("%s without permission = %d body=%s", tc.name, rec.Code, rec.Body.String())
+		}
+	}
+	// Read permissions allow list only; mutations stay denied.
+	if rec := fedAPIServe(mux, withPerms(http.MethodGet, "/v1/federation/connections", "", api.PermissionFederationRead)); rec.Code != http.StatusOK {
+		t.Fatalf("provider connection list with read permission = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := fedAPIServe(mux, withPerms(http.MethodPatch, "/v1/federation/connections/"+fedAPITenant, `{}`, api.PermissionFederationRead)); rec.Code != http.StatusForbidden || routePermissionErrorCode(t, rec) != "auth.permission_denied" {
+		t.Fatalf("provider connection update with read permission = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := fedAPIServe(mux, withPerms(http.MethodGet, "/v1/identity-connections", "", api.PermissionIdentityConnectionRead)); rec.Code != http.StatusOK {
+		t.Fatalf("identity connection list with read permission = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := fedAPIServe(mux, withPerms(http.MethodPost, "/v1/identity-connections", `{}`, api.PermissionIdentityConnectionRead)); rec.Code != http.StatusForbidden || routePermissionErrorCode(t, rec) != "auth.permission_denied" {
+		t.Fatalf("identity connection create with read permission = %d body=%s", rec.Code, rec.Body.String())
+	}
+	// Manage permissions pass the route gate (invalid body reaches handler 400).
+	if rec := fedAPIServe(mux, withPerms(http.MethodPatch, "/v1/federation/connections/"+fedAPITenant, `{`, api.PermissionFederationManage)); rec.Code != http.StatusBadRequest || routePermissionErrorCode(t, rec) != "federation.invalid_request" {
+		t.Fatalf("provider connection update with manage permission = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := fedAPIServe(mux, withPerms(http.MethodPatch, "/v1/identity-connections/"+fedAPITenant, `{`, api.PermissionIdentityConnectionManage)); rec.Code != http.StatusBadRequest || routePermissionErrorCode(t, rec) != "federation.invalid_request" {
+		t.Fatalf("identity connection update with manage permission = %d body=%s", rec.Code, rec.Body.String())
+	}
+	// Platform admin bypass requires a non-empty signed jti.
+	adminClaims := &httpx.Claims{
+		TenantID: fedAPITenant, AppID: fedAPIApp, RealmID: fedAPIRealm, ScopeType: "tenant",
+		PlatformAdmin: true,
+	}
+	adminClaims.Subject = fedAPISubject
+	adminReq := httptest.NewRequest(http.MethodGet, "/v1/federation/connections", nil)
+	adminReq = adminReq.WithContext(httpx.WithClaims(adminReq.Context(), adminClaims))
+	if rec := fedAPIServe(mux, adminReq); rec.Code != http.StatusForbidden || routePermissionErrorCode(t, rec) != "auth.platform_admin_invalid" {
+		t.Fatalf("platform admin without jti = %d body=%s", rec.Code, rec.Body.String())
+	}
+	adminClaims.ID = "fed-admin-jti"
+	adminReq = httptest.NewRequest(http.MethodGet, "/v1/identity-connections", nil)
+	adminReq = adminReq.WithContext(httpx.WithClaims(adminReq.Context(), adminClaims))
+	if rec := fedAPIServe(mux, adminReq); rec.Code != http.StatusOK {
+		t.Fatalf("platform admin with jti bypass = %d body=%s", rec.Code, rec.Body.String())
+	}
 
 	// Management requires authenticated claims; bodies reject tenant/partner
 	// authority selectors and unknown fields.

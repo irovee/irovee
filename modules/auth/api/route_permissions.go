@@ -32,8 +32,17 @@ package api
 //   - auth.tenant_deletion.read / auth.tenant_deletion.manage
 //   - auth.branding.read / auth.branding.manage
 //   - auth.tenant_domain.read / auth.tenant_domain.manage
+//   - auth.federation.read / auth.federation.manage
+//   - auth.identity_connection.read / auth.identity_connection.manage
 // auth.partner_onboarding.execute is already published and continues to gate
 // internal partner onboarding participant routes.
+//
+// The federation login ceremony routes (/v1/federation/login,
+// /v1/federation/start, /v1/federation/callback) are protocol-public and stay
+// outside these wrappers; the handlers derive tenant authority from stored
+// connection/domain/client rows and fail closed on invalid state. Connection
+// management routes under /v1/federation/connections and
+// /v1/identity-connections are always permission-wrapped.
 
 import (
 	"net/http"
@@ -82,6 +91,12 @@ const (
 
 	PermissionTenantDomainRead   = "auth.tenant_domain.read"
 	PermissionTenantDomainManage = "auth.tenant_domain.manage"
+
+	PermissionFederationRead   = "auth.federation.read"
+	PermissionFederationManage = "auth.federation.manage"
+
+	PermissionIdentityConnectionRead   = "auth.identity_connection.read"
+	PermissionIdentityConnectionManage = "auth.identity_connection.manage"
 )
 
 func writeRoutePermissionError(w http.ResponseWriter, status int, code, message string) {
@@ -168,6 +183,13 @@ type wave5RoutePermissionRule struct {
 var wave5RoutePermissionTable = []wave5RoutePermissionRule{
 	// Public surfaces stay open.
 	{Method: "", Pattern: "/v1/public/", Public: true},
+	// Federation login ceremony start/callback are protocol-public; handlers
+	// derive tenant authority from stored connection/domain/client rows and
+	// fail closed on bad state/redirects. Connection management stays closed.
+	{Method: http.MethodPost, Pattern: "/v1/federation/login", Public: true},
+	{Method: http.MethodPost, Pattern: "/v1/federation/start", Public: true},
+	{Method: http.MethodGet, Pattern: "/v1/federation/callback", Public: true},
+	{Method: http.MethodPost, Pattern: "/v1/federation/callback", Public: true},
 
 	// Platform administration.
 	{Method: http.MethodGet, Pattern: "/v1/platform-admin-invites", Permission: PermissionPlatformAdminRead},
@@ -288,6 +310,40 @@ var wave5RoutePermissionTable = []wave5RoutePermissionRule{
 	{Method: http.MethodPost, Pattern: "/v1/domain-management/tenant-domains/{id}/verify", Permission: PermissionTenantDomainManage},
 	{Method: http.MethodPost, Pattern: "/v1/domain-management/tenant-domains/{id}/set-primary", Permission: PermissionTenantDomainManage},
 	{Method: http.MethodPost, Pattern: "/v1/domain-management/tenant-domains/{id}/disable", Permission: PermissionTenantDomainManage},
+
+	// Federation provider connection administration. Reads require
+	// auth.federation.read; every mutation requires auth.federation.manage.
+	{Method: http.MethodGet, Pattern: "/v1/federation/connections", Permission: PermissionFederationRead},
+	{Method: http.MethodPost, Pattern: "/v1/federation/connections", Permission: PermissionFederationManage},
+	{Method: http.MethodGet, Pattern: "/v1/federation/connections/{id}", Permission: PermissionFederationRead},
+	{Method: http.MethodPatch, Pattern: "/v1/federation/connections/{id}", Permission: PermissionFederationManage},
+	{Method: http.MethodPost, Pattern: "/v1/federation/connections/{id}/enable", Permission: PermissionFederationManage},
+	{Method: http.MethodPost, Pattern: "/v1/federation/connections/{id}/disable", Permission: PermissionFederationManage},
+	{Method: http.MethodGet, Pattern: "/v1/federation/connections/{id}/clients", Permission: PermissionFederationRead},
+	{Method: http.MethodPost, Pattern: "/v1/federation/connections/{id}/clients", Permission: PermissionFederationManage},
+	{Method: http.MethodPost, Pattern: "/v1/federation/connections/{id}/clients/{clientID}/enable", Permission: PermissionFederationManage},
+	{Method: http.MethodPost, Pattern: "/v1/federation/connections/{id}/clients/{clientID}/disable", Permission: PermissionFederationManage},
+	{Method: http.MethodDelete, Pattern: "/v1/federation/connections/{id}/clients/{clientID}", Permission: PermissionFederationManage},
+	{Method: http.MethodGet, Pattern: "/v1/federation/connections/{id}/domains", Permission: PermissionFederationRead},
+	{Method: http.MethodPost, Pattern: "/v1/federation/connections/{id}/domains", Permission: PermissionFederationManage},
+	{Method: http.MethodPost, Pattern: "/v1/federation/connections/{id}/domains/{domainID}/verify", Permission: PermissionFederationManage},
+	{Method: http.MethodPost, Pattern: "/v1/federation/connections/{id}/domains/{domainID}/revoke", Permission: PermissionFederationManage},
+	{Method: http.MethodDelete, Pattern: "/v1/federation/connections/{id}/domains/{domainID}", Permission: PermissionFederationManage},
+
+	// Identity connection administration. Reads require
+	// auth.identity_connection.read; every mutation requires
+	// auth.identity_connection.manage.
+	{Method: http.MethodGet, Pattern: "/v1/identity-connections", Permission: PermissionIdentityConnectionRead},
+	{Method: http.MethodPost, Pattern: "/v1/identity-connections", Permission: PermissionIdentityConnectionManage},
+	{Method: http.MethodGet, Pattern: "/v1/identity-connections/{id}", Permission: PermissionIdentityConnectionRead},
+	{Method: http.MethodPatch, Pattern: "/v1/identity-connections/{id}", Permission: PermissionIdentityConnectionManage},
+	{Method: http.MethodPost, Pattern: "/v1/identity-connections/{id}/enable", Permission: PermissionIdentityConnectionManage},
+	{Method: http.MethodPost, Pattern: "/v1/identity-connections/{id}/disable", Permission: PermissionIdentityConnectionManage},
+	{Method: http.MethodGet, Pattern: "/v1/identity-connections/{id}/domains", Permission: PermissionIdentityConnectionRead},
+	{Method: http.MethodPost, Pattern: "/v1/identity-connections/{id}/domains", Permission: PermissionIdentityConnectionManage},
+	{Method: http.MethodPost, Pattern: "/v1/identity-connections/{id}/domains/{domainID}/verify", Permission: PermissionIdentityConnectionManage},
+	{Method: http.MethodPost, Pattern: "/v1/identity-connections/{id}/domains/{domainID}/revoke", Permission: PermissionIdentityConnectionManage},
+	{Method: http.MethodDelete, Pattern: "/v1/identity-connections/{id}/domains/{domainID}", Permission: PermissionIdentityConnectionManage},
 }
 
 func normalizeRoutePermissionMethod(method string) string {

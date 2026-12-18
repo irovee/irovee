@@ -246,6 +246,9 @@ func (h *Handler) mountWave5(mux *http.ServeMux) {
 		Resolver: opts.TenantDomainResolver,
 		Registry: opts.TenantDomainRegistry,
 	})
+	// Federation login/start/callback are protocol-public ceremony routes;
+	// provider and identity connection administration stays permission-wrapped
+	// in MountIdentityConnection (auth.federation.* / auth.identity_connection.*).
 	h.MountFederation(mux)
 	h.MountIdentityConnection(mux)
 }

@@ -190,6 +190,7 @@ type federationResolvedConnection struct {
 func normalizeFederationProviderSettings(in FederationProviderSettings) (FederationProviderSettings, error) {
 	in.MetadataURL = strings.TrimSpace(in.MetadataURL)
 	in.Issuer = strings.TrimRight(strings.TrimSpace(in.Issuer), "/")
+	in.JWKSURI = strings.TrimSpace(in.JWKSURI)
 	in.ClientID = strings.TrimSpace(in.ClientID)
 	in.ClientSecret = strings.TrimSpace(in.ClientSecret)
 	if in.ClientID == "" || in.ClientSecret == "" {
@@ -207,6 +208,11 @@ func normalizeFederationProviderSettings(in FederationProviderSettings) (Federat
 	if in.Issuer != "" {
 		if err := validateFederationProviderURL(in.Issuer); err != nil {
 			return in, federationErrCause("federation.connection_invalid", "provider issuer is invalid", err)
+		}
+	}
+	if in.JWKSURI != "" {
+		if err := validateFederationProviderURL(in.JWKSURI); err != nil {
+			return in, federationErrCause("federation.connection_invalid", "provider jwks_uri is invalid", err)
 		}
 	}
 	in.Scopes = normalizeFederationScopes(in.Scopes)
@@ -355,6 +361,9 @@ func (s *FederationService) resolveProviderConnection(ctx context.Context, q sto
 	settings, err := ProviderSettingsFromConfig(cfg)
 	if err != nil {
 		return nil, err
+	}
+	if cfg.OAuth2 != nil && strings.TrimSpace(cfg.OAuth2.JWKSURI) != "" {
+		settings.JWKSURI = strings.TrimSpace(cfg.OAuth2.JWKSURI)
 	}
 	settings, err = normalizeFederationProviderSettings(settings)
 	if err != nil {
@@ -773,10 +782,23 @@ func (s *FederationService) Callback(ctx context.Context, params FederationCallb
 	if err != nil {
 		return nil, err
 	}
+	expectedIssuer := strings.TrimSpace(resolved.Settings.Issuer)
+	if expectedIssuer == "" {
+		expectedIssuer = strings.TrimSpace(metadata.Issuer)
+	}
+	jwksURI := strings.TrimSpace(resolved.Settings.JWKSURI)
+	if jwksURI == "" {
+		jwksURI = strings.TrimSpace(metadata.JWKSURI)
+	}
+	if jwksURI == "" {
+		return nil, federationErr("federation.provider_contract", "provider jwks_uri is not configured")
+	}
 	tokenResp, err := s.provider.ExchangeCode(ctx, FederationProviderTokenRequest{
 		TokenURL: metadata.TokenEndpoint, ClientID: resolved.Settings.ClientID,
 		ClientSecret: resolved.Settings.ClientSecret, Code: code,
 		RedirectURI: material.RedirectURI, CodeVerifier: material.CodeVerifier,
+		Issuer: expectedIssuer, JWKSURI: jwksURI, Nonce: material.Nonce,
+		RequireVerifiedEmail: true,
 	})
 	if err != nil {
 		return nil, err
@@ -787,9 +809,15 @@ func (s *FederationService) Callback(ctx context.Context, params FederationCallb
 	if tokenType := strings.TrimSpace(tokenResp.TokenType); tokenType != "" && !strings.EqualFold(tokenType, "Bearer") {
 		return nil, federationErr("federation.provider_contract", "provider token_type must be Bearer")
 	}
-	idTokenNonce, idTokenSubject, err := parseFederationIDTokenClaims(tokenResp.IDToken)
-	if err != nil {
-		return nil, err
+	var idTokenNonce, idTokenSubject string
+	if tokenResp.IDTokenClaims != nil {
+		idTokenNonce = tokenResp.IDTokenClaims.Nonce
+		idTokenSubject = tokenResp.IDTokenClaims.Subject
+	} else {
+		idTokenNonce, idTokenSubject, err = parseFederationIDTokenClaims(tokenResp.IDToken)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if subtle.ConstantTimeCompare([]byte(idTokenNonce), []byte(material.Nonce)) != 1 {
 		return nil, ErrFederationNonceMismatch

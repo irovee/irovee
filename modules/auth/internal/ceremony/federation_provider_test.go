@@ -145,8 +145,17 @@ func TestHTTPFederationProviderClientStrictDiscovery(t *testing.T) {
 
 func TestHTTPFederationProviderClientStrictTokenExchange(t *testing.T) {
 	ctx := context.Background()
+	rsaKey := fedIDTokenTestRSAKey(t, 2048)
 	var sawForm map[string]string
-	tokenServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	var tokenServer *httptest.Server
+	tokenServer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/jwks" {
+			w.Header().Set("content-type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"keys": []map[string]any{fedIDTokenTestRSAJWK("rsa-1", &rsaKey.PublicKey)},
+			})
+			return
+		}
 		if r.Method != http.MethodPost || r.URL.Path != "/token" {
 			http.NotFound(w, r)
 			return
@@ -161,7 +170,17 @@ func TestHTTPFederationProviderClientStrictTokenExchange(t *testing.T) {
 		for k := range r.PostForm {
 			sawForm[k] = r.PostForm.Get(k)
 		}
-		_, _ = w.Write([]byte(`{"access_token":"provider-access-secret","token_type":"Bearer","expires_in":300,"scope":"openid","id_token":"eyJhbGciOiJub25lIn0.eyJub25jZSI6Im4ifQ.sig","refresh_token":"provider-refresh"}`))
+		now := time.Now().UTC()
+		idToken := fedIDTokenTestSignRSA(t, "rsa-1", map[string]any{
+			"iss": tokenServer.URL, "sub": "subject-1", "aud": "configured-client",
+			"exp": now.Add(5 * time.Minute).Unix(), "iat": now.Add(-time.Second).Unix(),
+			"nonce": "nonce-1", "email": "user@example.test", "email_verified": true,
+		}, rsaKey)
+		w.Header().Set("content-type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token": "provider-access-secret", "token_type": "Bearer", "expires_in": 300,
+			"scope": "openid", "id_token": idToken, "refresh_token": "provider-refresh",
+		})
 	}))
 	defer tokenServer.Close()
 	client, err := ceremony.NewHTTPFederationProviderClient(ceremony.HTTPFederationProviderConfig{
@@ -174,12 +193,15 @@ func TestHTTPFederationProviderClientStrictTokenExchange(t *testing.T) {
 	tok, err := client.ExchangeCode(ctx, ceremony.FederationProviderTokenRequest{
 		TokenURL: tokenServer.URL + "/token", Code: "code-1",
 		RedirectURI: "https://app.example.test/callback", CodeVerifier: "verifier-1",
+		Issuer: tokenServer.URL, JWKSURI: tokenServer.URL + "/jwks", Nonce: "nonce-1",
+		RequireVerifiedEmail: true,
 	})
 	if err != nil {
 		t.Fatalf("exchange code: %v", err)
 	}
 	if tok.AccessToken != "provider-access-secret" || tok.TokenType != "Bearer" || tok.ExpiresIn != 300 ||
-		tok.Scope != "openid" || tok.RefreshToken != "provider-refresh" || tok.IDToken == "" {
+		tok.Scope != "openid" || tok.RefreshToken != "provider-refresh" || tok.IDToken == "" ||
+		tok.IDTokenClaims == nil || tok.IDTokenClaims.Nonce != "nonce-1" || tok.IDTokenClaims.Subject != "subject-1" {
 		t.Fatalf("token response = %+v", tok)
 	}
 	if sawForm["grant_type"] != "authorization_code" || sawForm["code"] != "code-1" ||
@@ -232,6 +254,7 @@ func TestHTTPFederationProviderClientStrictTokenExchange(t *testing.T) {
 			_, err := client.ExchangeCode(ctx, ceremony.FederationProviderTokenRequest{
 				TokenURL: srv.URL + "/token", Code: "code", RedirectURI: "https://app.example.test/callback",
 				ClientID: "cid", ClientSecret: "csecret",
+				Issuer: tokenServer.URL, JWKSURI: tokenServer.URL + "/jwks", Nonce: "nonce-1",
 			})
 			if ceremony.FederationErrorCode(err) != tc.code {
 				t.Fatalf("code = %q err=%v want %s", ceremony.FederationErrorCode(err), err, tc.code)
@@ -260,6 +283,7 @@ func TestHTTPFederationProviderClientStrictTokenExchange(t *testing.T) {
 	_, err = timeoutClient.ExchangeCode(ctx, ceremony.FederationProviderTokenRequest{
 		TokenURL: slow.URL, Code: "code", RedirectURI: "https://app.example.test/callback",
 		ClientID: "cid", ClientSecret: "csecret",
+		Issuer: tokenServer.URL, JWKSURI: tokenServer.URL + "/jwks", Nonce: "nonce-1",
 	})
 	if ceremony.FederationErrorCode(err) != "federation.provider_timeout" {
 		t.Fatalf("timeout err = %v", err)

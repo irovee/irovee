@@ -1,13 +1,18 @@
 package auth_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/irovee/irovee/app/harness/harnesstest"
 	authmod "github.com/irovee/irovee/modules/auth"
 )
 
@@ -449,5 +454,132 @@ func TestPublicRateLimitMiddlewareTrustedProxyExtraction(t *testing.T) {
 	}
 	if code := do(trustedHandler, "198.51.100.9:9000", "203.0.113.14"); code != http.StatusTooManyRequests {
 		t.Fatalf("untrusted peer 3 = %d, want 429", code)
+	}
+}
+
+func TestPublicAuthRateLimitBackendConfig(t *testing.T) {
+	cfg, err := authmod.PublicAuthRateLimitConfigFromLookup(nil, rateLimitLookup(nil))
+	if err != nil {
+		t.Fatalf("defaults: %v", err)
+	}
+	if cfg.Backend != authmod.RateLimitBackendMemory || cfg.PostgresDSN != "" {
+		t.Fatalf("default backend config=%+v", cfg)
+	}
+
+	// Explicit postgres backend uses explicit DSN env when present.
+	pgCfg, err := authmod.PublicAuthRateLimitConfigFromLookup(nil, rateLimitLookup(map[string]string{
+		authmod.EnvAuthRateLimitBackend:     "postgres",
+		authmod.EnvAuthRateLimitPostgresDSN: "postgres://user:pass@127.0.0.1:5432/irovee?sslmode=disable",
+	}))
+	if err != nil {
+		t.Fatalf("postgres backend config: %v", err)
+	}
+	if pgCfg.Backend != authmod.RateLimitBackendPostgres || pgCfg.PostgresDSN == "" {
+		t.Fatalf("postgres backend config=%+v", pgCfg)
+	}
+
+	// Postgres backend falls back to IROVEE_PG_DSN when no dedicated DSN.
+	fallback, err := authmod.PublicAuthRateLimitConfigFromLookup(map[string]string{
+		"db_dsn": "postgres://user:pass@127.0.0.1:5432/fallback?sslmode=disable",
+	}, rateLimitLookup(map[string]string{
+		authmod.EnvAuthRateLimitBackend: "postgres",
+	}))
+	if err != nil || fallback.Backend != authmod.RateLimitBackendPostgres || fallback.PostgresDSN == "" {
+		t.Fatalf("postgres backend fallback config=%+v err=%v", fallback, err)
+	}
+
+	// File keys resolve env-over-file.
+	fileCfg, err := authmod.PublicAuthRateLimitConfigFromLookup(map[string]string{
+		"auth_rate_limit_backend": "memory",
+	}, rateLimitLookup(map[string]string{
+		authmod.EnvAuthRateLimitBackend: "postgres",
+		"IROVEE_PG_DSN":                 "postgres://user:pass@127.0.0.1:5432/db?sslmode=disable",
+	}))
+	if err != nil || fileCfg.Backend != authmod.RateLimitBackendPostgres {
+		t.Fatalf("env-over-file backend config=%+v err=%v", fileCfg, err)
+	}
+
+	cases := map[string]map[string]string{
+		"invalid backend": {
+			authmod.EnvAuthRateLimitBackend: "redis",
+		},
+		"postgres without dsn": {
+			authmod.EnvAuthRateLimitBackend: "postgres",
+		},
+		"postgres dsn with memory backend": {
+			authmod.EnvAuthRateLimitPostgresDSN: "postgres://user:pass@127.0.0.1:5432/db?sslmode=disable",
+		},
+	}
+	for name, values := range cases {
+		t.Run(name, func(t *testing.T) {
+			if cfg, err := authmod.PublicAuthRateLimitConfigFromLookup(nil, rateLimitLookup(values)); err == nil {
+				t.Fatalf("expected fail-closed error, got cfg=%+v", cfg)
+			}
+		})
+	}
+}
+
+func TestPublicRateLimitPostgresBackendRuntimeIntegration(t *testing.T) {
+	dsn := harnesstest.IsolatedDSN(t)
+	pool, err := pgxpool.New(context.Background(), dsn)
+	if err != nil {
+		t.Fatalf("pool: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	ddl, err := os.ReadFile("db/migrations/0004_runtime_durable_guards.up.sql")
+	if err != nil {
+		t.Fatalf("read migration: %v", err)
+	}
+	if _, err := pool.Exec(context.Background(), string(ddl)); err != nil {
+		t.Fatalf("apply migration: %v", err)
+	}
+	mw, metrics, err := authmod.NewPublicRateLimitMiddlewareWithMetrics(authmod.PublicAuthRateLimitConfig{
+		Enabled:     true,
+		MaxEntries:  authmod.DefaultAuthRateLimitMaxEntries,
+		EntryTTL:    authmod.DefaultAuthRateLimitEntryTTL,
+		Backend:     authmod.RateLimitBackendPostgres,
+		PostgresDSN: dsn,
+	})
+	if err != nil {
+		t.Fatalf("postgres middleware: %v", err)
+	}
+	_ = metrics
+	handler := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	for i := 0; i < 2; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/auth/v1/password-resets/request-for-host", nil)
+		req.RemoteAddr = "203.0.113.90:4321"
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("allowed %d = %d body=%s", i, rec.Code, rec.Body.String())
+		}
+	}
+	req := httptest.NewRequest(http.MethodPost, "/auth/v1/password-resets/request-for-host", nil)
+	req.RemoteAddr = "203.0.113.90:4321"
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("third request = %d want 429 body=%s", rec.Code, rec.Body.String())
+	}
+	var bucketRows int
+	if err := pool.QueryRow(context.Background(), `SELECT COUNT(*) FROM auth.rate_limit_buckets`).Scan(&bucketRows); err != nil || bucketRows == 0 {
+		t.Fatalf("postgres backend wrote bucket rows=%d err=%v", bucketRows, err)
+	}
+	// Invalid DSN with postgres backend fails construction and never leaks the
+	// secret in the error.
+	_, err = authmod.NewPublicRateLimitMiddleware(authmod.PublicAuthRateLimitConfig{
+		Enabled:     true,
+		MaxEntries:  authmod.DefaultAuthRateLimitMaxEntries,
+		EntryTTL:    authmod.DefaultAuthRateLimitEntryTTL,
+		Backend:     authmod.RateLimitBackendPostgres,
+		PostgresDSN: "postgres://user:supersecretpass@[bad",
+	})
+	if err == nil {
+		t.Fatal("malformed postgres DSN must fail middleware construction")
+	}
+	if strings.Contains(err.Error(), "supersecretpass") {
+		t.Fatalf("middleware error leaked DSN password: %v", err)
 	}
 }

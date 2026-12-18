@@ -321,7 +321,7 @@ func (rl *RateLimit) Wrap(next http.Handler) http.Handler {
 				return
 			}
 		}
-		decision, err := rl.limiter.Allow(keyRes.key, rule.policy)
+		decision, err := rl.limiter.AllowContext(r.Context(), keyRes.key, rule.policy)
 		if err != nil {
 			if rl.metrics != nil {
 				rl.metrics.RecordError(route)

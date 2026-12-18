@@ -3,15 +3,19 @@
 // This file is the only production bridge between the public auth route
 // policy presets in internal/security and the serving binaries
 // (irovee/app/cmd/serve and irovee-ee/app/cmd/ee). It constructs the
-// in-memory limiter, trusted-proxy client-IP extractor, and net/http
-// middleware from configuration without opening network connections or
-// touching a database.
+// configured limiter (in-memory by default, optional shared Postgres backend),
+// trusted-proxy client-IP extractor, and net/http middleware from
+// configuration. Config resolution performs no network or database I/O; the
+// default in-memory middleware construction also performs no I/O. Selecting
+// the postgres backend opens/verifies its pool during middleware construction
+// and fails closed if the DSN or auth.rate_limit_buckets table is not ready.
 //
 // Configuration is resolved environment-over-file (irovee/app/config):
 // explicit env vars win over irovee.conf keys. Unset values default to the
 // conservative public auth presets enabled, 20000 tracked keys, 2h entry TTL,
-// and no trusted proxies/headers (forwarding headers are ignored). Any
-// malformed value fails closed at config load/boot.
+// backend=memory, and no trusted proxies/headers (forwarding headers are
+// ignored). Any malformed value or partial backend configuration fails closed
+// at config load/boot.
 //
 // Route matching covers both module-local paths (for example
 // /v1/oauth/token, /oauth/token) and toolchain/harness-prefixed paths
@@ -48,6 +52,20 @@ const (
 	// EnvAuthTrustedClientIPHeaders is a CSV of ordered client-IP header names
 	// honored only when the direct peer is inside TrustedProxyCIDRs.
 	EnvAuthTrustedClientIPHeaders = "IROVEE_AUTH_TRUSTED_CLIENT_IP_HEADERS"
+	// EnvAuthRateLimitBackend selects the limiter state backend: "memory"
+	// (default, process-local) or "postgres" (shared atomic bucket table
+	// auth.rate_limit_buckets for multi-replica deployments).
+	EnvAuthRateLimitBackend = "IROVEE_AUTH_RATE_LIMIT_BACKEND"
+	// EnvAuthRateLimitPostgresDSN optionally supplies the Postgres DSN used by
+	// the postgres backend. When unset, postgres backend falls back to
+	// IROVEE_PG_DSN / db_dsn. Setting it while backend=memory is a partial
+	// configuration error.
+	EnvAuthRateLimitPostgresDSN = "IROVEE_AUTH_RATE_LIMIT_POSTGRES_DSN"
+
+	// RateLimitBackendMemory is the default process-local limiter backend.
+	RateLimitBackendMemory = "memory"
+	// RateLimitBackendPostgres is the shared Postgres-backed limiter backend.
+	RateLimitBackendPostgres = "postgres"
 
 	// DefaultAuthRateLimitMaxEntries is the default bounded limiter key count.
 	DefaultAuthRateLimitMaxEntries = 20000
@@ -58,22 +76,26 @@ const (
 // PublicAuthRateLimitConfig is the resolved runtime configuration for the
 // public auth rate-limit middleware. It contains only standard-library types
 // so EE binaries can resolve and pass it without importing auth internals.
+// PostgresDSN is a secret and must never be logged or included in errors.
 type PublicAuthRateLimitConfig struct {
 	Enabled                bool
 	MaxEntries             int
 	EntryTTL               time.Duration
 	TrustedProxyCIDRs      []string
 	TrustedClientIPHeaders []string
+	Backend                string
+	PostgresDSN            string
 }
 
 // DefaultPublicAuthRateLimitConfig returns the fail-closed defaults: rate
-// limiting enabled, 20000 tracked keys, 2h idle entry TTL, and no trusted
-// proxies or client-IP headers (forwarding headers ignored).
+// limiting enabled, 20000 tracked keys, 2h idle entry TTL, in-memory backend,
+// and no trusted proxies or client-IP headers (forwarding headers ignored).
 func DefaultPublicAuthRateLimitConfig() PublicAuthRateLimitConfig {
 	return PublicAuthRateLimitConfig{
 		Enabled:    true,
 		MaxEntries: DefaultAuthRateLimitMaxEntries,
 		EntryTTL:   DefaultAuthRateLimitEntryTTL,
+		Backend:    RateLimitBackendMemory,
 	}
 }
 
@@ -178,6 +200,32 @@ func PublicAuthRateLimitConfigFromLookup(file map[string]string, lookup func(str
 	cfg.TrustedProxyCIDRs = splitRateLimitCSV(rateLimitSetting(file, lookup, EnvAuthTrustedProxyCIDRs, "auth_trusted_proxy_cidrs", ""))
 	cfg.TrustedClientIPHeaders = splitRateLimitCSV(rateLimitSetting(file, lookup, EnvAuthTrustedClientIPHeaders, "auth_trusted_client_ip_headers", ""))
 
+	backendRaw := strings.ToLower(rateLimitSetting(file, lookup, EnvAuthRateLimitBackend, "auth_rate_limit_backend", ""))
+	if backendRaw == "" {
+		backendRaw = RateLimitBackendMemory
+	}
+	switch backendRaw {
+	case RateLimitBackendMemory, RateLimitBackendPostgres:
+		cfg.Backend = backendRaw
+	default:
+		return PublicAuthRateLimitConfig{}, fmt.Errorf("auth rate limit config: %s must be %q or %q (got %q)",
+			EnvAuthRateLimitBackend, RateLimitBackendMemory, RateLimitBackendPostgres, backendRaw)
+	}
+	explicitPostgresDSN := rateLimitSetting(file, lookup, EnvAuthRateLimitPostgresDSN, "auth_rate_limit_postgres_dsn", "")
+	if cfg.Backend == RateLimitBackendPostgres {
+		cfg.PostgresDSN = explicitPostgresDSN
+		if cfg.PostgresDSN == "" {
+			cfg.PostgresDSN = rateLimitSetting(file, lookup, "IROVEE_PG_DSN", "db_dsn", "")
+		}
+		if strings.TrimSpace(cfg.PostgresDSN) == "" {
+			return PublicAuthRateLimitConfig{}, fmt.Errorf("auth rate limit config: %s requires %s or IROVEE_PG_DSN/db_dsn",
+				EnvAuthRateLimitBackend, EnvAuthRateLimitPostgresDSN)
+		}
+	} else if explicitPostgresDSN != "" {
+		return PublicAuthRateLimitConfig{}, fmt.Errorf("auth rate limit config: %s is only valid when %s=%s",
+			EnvAuthRateLimitPostgresDSN, EnvAuthRateLimitBackend, RateLimitBackendPostgres)
+	}
+
 	if err := validatePublicAuthRateLimitConfig(cfg); err != nil {
 		return PublicAuthRateLimitConfig{}, err
 	}
@@ -217,6 +265,20 @@ func validatePublicAuthRateLimitConfig(cfg PublicAuthRateLimitConfig) error {
 		EntryTTL:   cfg.EntryTTL,
 	}); err != nil {
 		return fmt.Errorf("auth rate limit config: %w", err)
+	}
+	backend := strings.ToLower(strings.TrimSpace(cfg.Backend))
+	if backend == "" {
+		backend = RateLimitBackendMemory
+	}
+	switch backend {
+	case RateLimitBackendMemory:
+	case RateLimitBackendPostgres:
+		if strings.TrimSpace(cfg.PostgresDSN) == "" {
+			return fmt.Errorf("auth rate limit config: %s backend requires a Postgres DSN", RateLimitBackendPostgres)
+		}
+	default:
+		return fmt.Errorf("auth rate limit config: %s must be %q or %q (got %q)",
+			EnvAuthRateLimitBackend, RateLimitBackendMemory, RateLimitBackendPostgres, cfg.Backend)
 	}
 	return nil
 }
@@ -268,12 +330,27 @@ func buildPublicRateLimiter(cfg PublicAuthRateLimitConfig) (*security.RateLimit,
 	if err != nil {
 		return nil, nil, fmt.Errorf("auth rate limit config: trusted proxy/client IP settings: %w", err)
 	}
-	limiter, err := security.NewLimiter(security.LimiterConfig{
-		MaxEntries: cfg.MaxEntries,
-		EntryTTL:   cfg.EntryTTL,
-	})
-	if err != nil {
-		return nil, nil, fmt.Errorf("auth rate limit config: %w", err)
+	if err := validatePublicAuthRateLimitConfig(cfg); err != nil {
+		return nil, nil, err
+	}
+	var limiter *security.Limiter
+	backend := strings.ToLower(strings.TrimSpace(cfg.Backend))
+	if backend == RateLimitBackendPostgres {
+		limiter, err = security.NewPostgresLimiterFromDSN(cfg.PostgresDSN, security.PostgresLimiterConfig{
+			MaxEntries: cfg.MaxEntries,
+			EntryTTL:   cfg.EntryTTL,
+		})
+		if err != nil {
+			return nil, nil, fmt.Errorf("auth rate limit config: %w", err)
+		}
+	} else {
+		limiter, err = security.NewLimiter(security.LimiterConfig{
+			MaxEntries: cfg.MaxEntries,
+			EntryTTL:   cfg.EntryTTL,
+		})
+		if err != nil {
+			return nil, nil, fmt.Errorf("auth rate limit config: %w", err)
+		}
 	}
 	rules := publicAuthRateLimitRules()
 	maxWindow := maxWindowForRules(rules)

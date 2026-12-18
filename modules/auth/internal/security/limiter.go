@@ -1,6 +1,7 @@
 package security
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -23,12 +24,15 @@ type LimiterConfig struct {
 
 const limiterSweepInterval = 64
 
-// Limiter is a concurrency-safe, bounded in-memory rate limiter supporting
-// token-bucket and sliding-window policies.
+// Limiter is a concurrency-safe rate limiter supporting token-bucket and
+// sliding-window policies. By default it uses a bounded in-memory map; a
+// shared Backend (for example the Postgres backend) can be injected for
+// multi-replica deployments.
 type Limiter struct {
 	maxEntries int
 	entryTTL   time.Duration
 	clock      Clock
+	backend    Backend
 
 	mu      sync.Mutex
 	entries map[string]*limitEntry
@@ -105,9 +109,10 @@ func (l *Limiter) Now() time.Time {
 	return l.clock()
 }
 
-// Size returns the number of tracked keys (for diagnostics and tests).
+// Size returns the number of tracked in-memory keys (for diagnostics and
+// tests). Shared backends are database-bounded and return 0.
 func (l *Limiter) Size() int {
-	if l == nil {
+	if l == nil || l.backend != nil {
 		return 0
 	}
 	l.mu.Lock()
@@ -116,19 +121,67 @@ func (l *Limiter) Size() int {
 }
 
 // EvictExpired removes entries idle for at least EntryTTL and returns the
-// number removed.
+// number removed. For a shared backend it uses a background context; callers
+// needing cancellation/error handling should use EvictExpiredContext.
 func (l *Limiter) EvictExpired() int {
 	if l == nil {
 		return 0
+	}
+	if l.backend != nil {
+		removed, _ := l.EvictExpiredContext(context.Background())
+		return removed
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.evictExpiredLocked(l.clock())
 }
 
+// EvictExpiredContext removes expired state through the configured backend
+// and returns the number removed.
+func (l *Limiter) EvictExpiredContext(ctx context.Context) (int, error) {
+	if l == nil {
+		return 0, errors.New("security: nil limiter")
+	}
+	if l.backend != nil {
+		return l.backend.EvictExpired(ctx)
+	}
+	return l.EvictExpired(), nil
+}
+
+// Close releases backend resources (for example a Postgres connection pool).
+// It is a no-op for the in-memory limiter and nil receivers.
+func (l *Limiter) Close() error {
+	if l == nil || l.backend == nil {
+		return nil
+	}
+	if closer, ok := l.backend.(interface{ Close() error }); ok {
+		return closer.Close()
+	}
+	return nil
+}
+
+// NewLimiterWithBackend validates cfg and constructs a Limiter using the
+// supplied shared Backend. A nil backend behaves like NewLimiter (in-memory).
+func NewLimiterWithBackend(cfg LimiterConfig, backend Backend) (*Limiter, error) {
+	limiter, err := NewLimiter(cfg)
+	if err != nil {
+		return nil, err
+	}
+	limiter.backend = backend
+	return limiter, nil
+}
+
 // Allow checks and consumes one unit for key under policy. Invalid policies
 // return an error (fail closed) and do not mutate limiter state.
 func (l *Limiter) Allow(key string, policy Policy) (Decision, error) {
+	return l.AllowContext(context.Background(), key, policy)
+}
+
+// AllowContext is Allow with an explicit request context. The built-in
+// in-memory limiter ignores ctx beyond cancellation-free compatibility; a
+// shared backend (for example Postgres) uses it for query deadlines,
+// cancellation, and optional tenant scoping via WithRateLimitTenant.
+func (l *Limiter) AllowContext(ctx context.Context, key string, policy Policy) (Decision, error) {
 	if l == nil {
 		return Decision{}, errors.New("security: nil limiter")
 	}
@@ -139,6 +192,9 @@ func (l *Limiter) Allow(key string, policy Policy) (Decision, error) {
 		return Decision{}, err
 	}
 	policy = policy.normalized()
+	if l.backend != nil {
+		return l.backend.Allow(ctx, key, policy)
+	}
 
 	l.mu.Lock()
 	defer l.mu.Unlock()

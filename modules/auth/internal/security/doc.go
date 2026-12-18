@@ -1,10 +1,12 @@
 // Package security provides public auth security hardening primitives:
-// in-memory rate limiting, trusted-proxy client IP extraction, PII-safe
-// identifier hashing, route policy presets, and in-memory metrics.
+// rate limiting (in-memory default plus optional shared Postgres backend),
+// trusted-proxy client IP extraction, PII-safe identifier hashing, route
+// policy presets, and in-memory metrics.
 //
 // The package is deliberately isolated from the auth api and domain packages
-// so it can be wired at the HTTP edge (or per-route) without import cycles or
-// persistence dependencies.
+// so it can be wired at the HTTP edge (or per-route) without import cycles.
+// The default Limiter is purely in-memory; NewPostgresLimiter/
+// NewPostgresLimiterFromDSN provide the optional multi-replica backend.
 //
 // # Relationship to durable login lockout
 //
@@ -31,6 +33,23 @@
 // recently seen entry is evicted. EntryTTL must be positive and should be at
 // least the largest policy Window (NewRateLimit enforces EntryTTL >= Window so
 // eviction never resets an active window).
+//
+// # Shared multi-replica backend
+//
+// Supplying a Backend (PostgresLimiterConfig via NewPostgresLimiter or
+// NewPostgresLimiterFromDSN) stores one row per tenant/route/key-hash bucket in
+// auth.rate_limit_buckets and performs each check in one transaction: insert
+// if absent, SELECT ... FOR UPDATE the bucket row, apply the same token-bucket
+// or sliding-window calculation as memory, then update state and expires_at.
+// Concurrent replicas therefore serialize atomically on the bucket row.
+// Raw keys/client IPs are never stored; key_hash is a domain-separated SHA-256
+// digest and route is the bounded policy name. An optional tenant UUID may be
+// attached via WithRateLimitTenant; unscoped public routes use the nil-UUID
+// global partition. expires_at = last_seen + EntryTTL drives TTL cleanup:
+// every 64th check per replica opportunistically deletes expired rows inside
+// the check transaction, and ops/tests can call EvictExpiredContext for
+// explicit bounded cleanup. Invalid config, missing table, or backend errors
+// fail closed (middleware returns 503).
 //
 // # Client IP trust policy
 //

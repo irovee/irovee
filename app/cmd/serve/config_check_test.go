@@ -42,6 +42,8 @@ func serveConfigCheckValidEnv() map[string]string {
 		"IROVEE_PARTNER_BILLING_TOKEN":           "billing-token-secret",
 		"IROVEE_PARTNER_SITE_BASE_URL":           "https://site.internal.example",
 		"IROVEE_PARTNER_SITE_TOKEN":              "site-token-secret",
+		"IROVEE_AUTH_SMTP_HOST":                  "smtp.example.test",
+		"IROVEE_AUTH_SMTP_FROM":                  "no-reply@auth.example.test",
 		"AUTH_NOTIFICATION_BASE_URL":             "http://notification.internal.example:8082",
 		"AUTH_NOTIFICATION_SERVICE_TOKEN":        "notifier-service-token-secret",
 		"AUTH_PASSWORD_RESET_URL":                "https://auth.example.test/reset-password",
@@ -251,6 +253,8 @@ func TestServeRunConfigCheckExitCodesAndFileLoading(t *testing.T) {
 	env := map[string]string{
 		"APP_ENV":                         "production",
 		"IROVEE_CONF":                     conf,
+		"IROVEE_AUTH_SMTP_HOST":           "smtp.example.test",
+		"IROVEE_AUTH_SMTP_FROM":           "no-reply@auth.example.test",
 		"AUTH_NOTIFICATION_BASE_URL":      "http://notification.internal.example:8082",
 		"AUTH_NOTIFICATION_SERVICE_TOKEN": "notifier-service-token-secret",
 		"AUTH_PASSWORD_RESET_URL":         "https://auth.example.test/reset-password",

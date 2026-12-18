@@ -162,7 +162,7 @@ func RuntimeConfigFromEnv(lookup func(string) (string, bool)) (RuntimeConfig, er
 	cfg.ControlPlaneBearerToken = envValue(lookup, EnvControlPlaneToken)
 	cfg.OwnerID = envValue(lookup, EnvOwnerID)
 	cfg.ActorID = envValue(lookup, EnvActorID)
-	cfg.PlatformSuffix = envValue(lookup, "AUTH_PARTNER_PLATFORM_SUFFIX")
+	cfg.PlatformSuffix = envValue(lookup, "AUTH_PARTNER_WORKER_PLATFORM_SUFFIX", "AUTH_PARTNER_PLATFORM_SUFFIX")
 
 	enabledSet := false
 	enabledRaw := envValue(lookup, EnvEnabled, legacyEnvEnabled)

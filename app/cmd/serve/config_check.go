@@ -243,7 +243,7 @@ func validateConfigInternal(file map[string]string, lookup func(string) (string,
 			"genesis admin bootstrap credentials are configured; remove them from production config after initial bootstrap")
 	}
 
-	validateNotifierConfig(&report, lookup)
+	validateNotifierConfig(&report, file, lookup)
 
 	// Workers are not started by serve; validate partial configuration so
 	// misconfiguration is surfaced, and warn that serve does not run them.
@@ -825,123 +825,142 @@ func validExactOrigin(origin string) bool {
 	return u.Path == "" || u.Path == "/"
 }
 
-func validateNotifierConfig(report *configReport, lookup func(string) (string, bool)) {
-	legacyBase := checkSetting(nil, lookup, "AUTH_NOTIFICATION_BASE_URL", "")
-	legacyToken := checkSetting(nil, lookup, "AUTH_NOTIFICATION_SERVICE_TOKEN", "")
-	resetURL := checkSetting(nil, lookup, "AUTH_PASSWORD_RESET_URL", "")
+func resolveNotifierCheckSetting(file map[string]string, lookup func(string) (string, bool), envKeys, fileKeys []string) string {
+	for _, key := range envKeys {
+		if key == "" || lookup == nil {
+			continue
+		}
+		if raw, ok := lookup(key); ok && raw != "" {
+			return strings.TrimSpace(raw)
+		}
+	}
+	for _, key := range fileKeys {
+		if key == "" || file == nil {
+			continue
+		}
+		if raw := file[key]; raw != "" {
+			return strings.TrimSpace(raw)
+		}
+	}
+	return ""
+}
 
-	webhookBase := checkSetting(nil, lookup, "IROVEE_AUTH_NOTIFIER_WEBHOOK_BASE_URL", "")
-	webhookToken := checkSetting(nil, lookup, "IROVEE_AUTH_NOTIFIER_WEBHOOK_TOKEN", "")
-	smsBase := checkSetting(nil, lookup, "IROVEE_AUTH_NOTIFIER_SMS_WEBHOOK_BASE_URL", "")
-	smsToken := checkSetting(nil, lookup, "IROVEE_AUTH_NOTIFIER_SMS_WEBHOOK_TOKEN", "")
+func validateNotifierConfig(report *configReport, file map[string]string, lookup func(string) (string, bool)) {
+	webhookBase := resolveNotifierCheckSetting(file, lookup,
+		[]string{"IROVEE_AUTH_NOTIFIER_WEBHOOK_BASE_URL", "AUTH_NOTIFICATION_BASE_URL"},
+		[]string{"auth_notifier_webhook_base_url", "notification_base_url"})
+	webhookToken := resolveNotifierCheckSetting(file, lookup,
+		[]string{"IROVEE_AUTH_NOTIFIER_WEBHOOK_TOKEN", "AUTH_NOTIFICATION_SERVICE_TOKEN"},
+		[]string{"auth_notifier_webhook_token", "notification_service_token"})
+	resetURL := resolveNotifierCheckSetting(file, lookup,
+		[]string{"IROVEE_AUTH_PASSWORD_RESET_URL", "AUTH_PASSWORD_RESET_URL"},
+		[]string{"auth_password_reset_url", "password_reset_url"})
+	smsBase := resolveNotifierCheckSetting(file, lookup,
+		[]string{"IROVEE_AUTH_NOTIFIER_SMS_WEBHOOK_BASE_URL"},
+		[]string{"auth_notifier_sms_webhook_base_url"})
+	smsToken := resolveNotifierCheckSetting(file, lookup,
+		[]string{"IROVEE_AUTH_NOTIFIER_SMS_WEBHOOK_TOKEN"},
+		[]string{"auth_notifier_sms_webhook_token"})
 
-	smtpHost := checkSetting(nil, lookup, "IROVEE_AUTH_SMTP_HOST", "")
-	smtpFromRaw := checkSetting(nil, lookup, "IROVEE_AUTH_SMTP_FROM", "")
-	smtpUsername := checkSetting(nil, lookup, "IROVEE_AUTH_SMTP_USERNAME", "")
-	smtpPassword := checkSetting(nil, lookup, "IROVEE_AUTH_SMTP_PASSWORD", "")
-	smtpPortRaw := checkSetting(nil, lookup, "IROVEE_AUTH_SMTP_PORT", "")
-	smtpTLSMode := strings.ToLower(checkSetting(nil, lookup, "IROVEE_AUTH_SMTP_TLS_MODE", ""))
-	smtpTLSServerName := checkSetting(nil, lookup, "IROVEE_AUTH_SMTP_TLS_SERVER_NAME", "")
-	smtpTimeoutRaw := checkSetting(nil, lookup, "IROVEE_AUTH_SMTP_TIMEOUT", "")
-	smtpAny := smtpHost != "" || smtpFromRaw != "" || smtpUsername != "" || smtpPassword != "" ||
-		smtpPortRaw != "" || smtpTLSMode != "" || smtpTLSServerName != "" || smtpTimeoutRaw != ""
+	smtpHost := resolveNotifierCheckSetting(file, lookup,
+		[]string{"IROVEE_AUTH_SMTP_HOST"}, []string{"auth_smtp_host"})
+	smtpFromRaw := resolveNotifierCheckSetting(file, lookup,
+		[]string{"IROVEE_AUTH_SMTP_FROM"}, []string{"auth_smtp_from"})
+	smtpUsername := resolveNotifierCheckSetting(file, lookup,
+		[]string{"IROVEE_AUTH_SMTP_USERNAME"}, []string{"auth_smtp_username"})
+	smtpPassword := resolveNotifierCheckSetting(file, lookup,
+		[]string{"IROVEE_AUTH_SMTP_PASSWORD"}, []string{"auth_smtp_password"})
+	smtpPortRaw := resolveNotifierCheckSetting(file, lookup,
+		[]string{"IROVEE_AUTH_SMTP_PORT"}, []string{"auth_smtp_port"})
+	smtpTLSMode := strings.ToLower(resolveNotifierCheckSetting(file, lookup,
+		[]string{"IROVEE_AUTH_SMTP_TLS_MODE"}, []string{"auth_smtp_tls_mode"}))
+	smtpTLSServerName := resolveNotifierCheckSetting(file, lookup,
+		[]string{"IROVEE_AUTH_SMTP_TLS_SERVER_NAME"}, []string{"auth_smtp_tls_server_name"})
+	smtpTimeoutRaw := resolveNotifierCheckSetting(file, lookup,
+		[]string{"IROVEE_AUTH_SMTP_TIMEOUT"}, []string{"auth_smtp_timeout"})
 
-	legacyWebhookConfigured := legacyBase != "" && legacyToken != ""
-	newWebhookConfigured := webhookBase != "" && webhookToken != ""
+	webhookConfigured := webhookBase != "" && webhookToken != ""
 	smtpConfigured := smtpHost != "" && smtpFromRaw != ""
 	report.Summary.Notifier = notifierSummary{
-		WebhookConfigured:      legacyWebhookConfigured || newWebhookConfigured,
+		WebhookConfigured:      webhookConfigured,
 		SMTPConfigured:         smtpConfigured,
-		BaseURLConfigured:      legacyBase != "" || webhookBase != "",
-		ServiceTokenConfigured: legacyToken != "" || webhookToken != "",
+		BaseURLConfigured:      webhookBase != "",
+		ServiceTokenConfigured: webhookToken != "",
 		ResetURLConfigured:     resetURL != "",
 	}
 
-	anyNotifier := legacyBase != "" || legacyToken != "" || webhookBase != "" || webhookToken != "" ||
-		smsBase != "" || smsToken != "" || smtpAny || resetURL != ""
+	anyNotifier := webhookBase != "" || webhookToken != "" ||
+		smsBase != "" || smsToken != "" || resetURL != "" ||
+		smtpHost != "" || smtpFromRaw != "" || smtpUsername != "" || smtpPassword != "" ||
+		smtpPortRaw != "" || smtpTLSMode != "" || smtpTLSServerName != "" || smtpTimeoutRaw != ""
 	if !anyNotifier {
+		if report.Mode == "production" {
+			report.addWarning("notifier_missing",
+				"auth notifier gateway is not configured (IROVEE_AUTH_NOTIFIER_WEBHOOK_BASE_URL + IROVEE_AUTH_NOTIFIER_WEBHOOK_TOKEN or legacy AUTH_NOTIFICATION_BASE_URL + AUTH_NOTIFICATION_SERVICE_TOKEN, with SMTP IROVEE_AUTH_SMTP_HOST + IROVEE_AUTH_SMTP_FROM); email verification, password reset, and mobile OTP notifications are unavailable")
+		}
 		return
 	}
-	if (legacyBase != "") != (legacyToken != "") {
-		report.addError("notifier_partial",
-			"AUTH_NOTIFICATION_BASE_URL and AUTH_NOTIFICATION_SERVICE_TOKEN must be set together")
+
+	// Mirror the Auth runtime notifier gateway contract: any configured
+	// notifier key requires the complete webhook pair and SMTP sender. Both
+	// env-over-file canonical keys and legacy aliases resolve to the same
+	// effective values, so mixed canonical/legacy/file configs are evaluated
+	// consistently.
+	if !webhookConfigured {
+		report.addError("auth_notifier_webhook_incomplete",
+			"IROVEE_AUTH_NOTIFIER_WEBHOOK_BASE_URL + IROVEE_AUTH_NOTIFIER_WEBHOOK_TOKEN (legacy AUTH_NOTIFICATION_BASE_URL + AUTH_NOTIFICATION_SERVICE_TOKEN; file keys auth_notifier_webhook_base_url/auth_notifier_webhook_token or notification_base_url/notification_service_token) are required when any notifier key is configured")
 	}
-	if (webhookBase != "") != (webhookToken != "") {
-		report.addError("auth_notifier_webhook_partial",
-			"IROVEE_AUTH_NOTIFIER_WEBHOOK_BASE_URL and IROVEE_AUTH_NOTIFIER_WEBHOOK_TOKEN must be set together")
-	}
-	if legacyBase != "" && !validAbsoluteHTTPURL(legacyBase, true) {
-		report.addError("notifier_base_url_invalid",
-			"AUTH_NOTIFICATION_BASE_URL must be an absolute http(s) URL without credentials or fragment")
+	if !smtpConfigured {
+		report.addError("auth_notifier_smtp_incomplete",
+			"IROVEE_AUTH_SMTP_HOST and IROVEE_AUTH_SMTP_FROM (file keys auth_smtp_host and auth_smtp_from) are required when any notifier key is configured")
 	}
 	if webhookBase != "" && !validAbsoluteHTTPURL(webhookBase, true) {
 		report.addError("auth_notifier_webhook_base_url_invalid",
-			"IROVEE_AUTH_NOTIFIER_WEBHOOK_BASE_URL must be an absolute http(s) URL without credentials or fragment")
+			"IROVEE_AUTH_NOTIFIER_WEBHOOK_BASE_URL / auth_notifier_webhook_base_url (or legacy AUTH_NOTIFICATION_BASE_URL / notification_base_url) must be an absolute http(s) URL without credentials or fragment")
 	}
 	if (smsBase != "") != (smsToken != "") {
 		report.addError("auth_notifier_sms_webhook_partial",
-			"IROVEE_AUTH_NOTIFIER_SMS_WEBHOOK_BASE_URL and IROVEE_AUTH_NOTIFIER_SMS_WEBHOOK_TOKEN must be set together")
+			"IROVEE_AUTH_NOTIFIER_SMS_WEBHOOK_BASE_URL and IROVEE_AUTH_NOTIFIER_SMS_WEBHOOK_TOKEN (or file keys auth_notifier_sms_webhook_base_url/auth_notifier_sms_webhook_token) must be set together")
 	}
 	if smsBase != "" && !validAbsoluteHTTPURL(smsBase, true) {
 		report.addError("auth_notifier_sms_webhook_base_url_invalid",
-			"IROVEE_AUTH_NOTIFIER_SMS_WEBHOOK_BASE_URL must be an absolute http(s) URL without credentials or fragment")
+			"IROVEE_AUTH_NOTIFIER_SMS_WEBHOOK_BASE_URL / auth_notifier_sms_webhook_base_url must be an absolute http(s) URL without credentials or fragment")
 	}
 	if resetURL != "" && !validAbsoluteHTTPURL(resetURL, false) {
 		report.addError("notifier_reset_url_invalid",
-			"AUTH_PASSWORD_RESET_URL must be an absolute http(s) URL")
+			"IROVEE_AUTH_PASSWORD_RESET_URL / auth_password_reset_url (or legacy AUTH_PASSWORD_RESET_URL / password_reset_url) must be an absolute http(s) URL")
 	}
-
-	// New gateway family (IROVEE_AUTH_NOTIFIER_WEBHOOK_* + IROVEE_AUTH_SMTP_*)
-	// is fail-closed as a unit: any key requires both the webhook pair and
-	// SMTP host/from.
-	newGatewayAny := webhookBase != "" || webhookToken != "" || smsBase != "" || smsToken != "" || smtpAny
-	if newGatewayAny {
-		if webhookBase == "" || webhookToken == "" {
-			report.addError("auth_notifier_webhook_incomplete",
-				"IROVEE_AUTH_NOTIFIER_WEBHOOK_BASE_URL and IROVEE_AUTH_NOTIFIER_WEBHOOK_TOKEN are required when any IROVEE_AUTH_NOTIFIER_* / IROVEE_AUTH_SMTP_* key is configured")
-		}
-		if !smtpConfigured {
-			report.addError("auth_notifier_smtp_incomplete",
-				"IROVEE_AUTH_SMTP_HOST and IROVEE_AUTH_SMTP_FROM are required when any IROVEE_AUTH_NOTIFIER_* / IROVEE_AUTH_SMTP_* key is configured")
+	if smtpPortRaw != "" {
+		port, err := strconv.Atoi(smtpPortRaw)
+		if err != nil || port < 1 || port > 65535 {
+			report.addError("auth_smtp_port_invalid", "IROVEE_AUTH_SMTP_PORT must be an integer between 1 and 65535")
 		}
 	}
-	if smtpAny && smtpConfigured {
-		if smtpPortRaw != "" {
-			port, err := strconv.Atoi(smtpPortRaw)
-			if err != nil || port < 1 || port > 65535 {
-				report.addError("auth_smtp_port_invalid", "IROVEE_AUTH_SMTP_PORT must be an integer between 1 and 65535")
-			}
-		}
-		if (smtpUsername != "") != (smtpPassword != "") {
-			report.addError("auth_smtp_auth_partial",
-				"IROVEE_AUTH_SMTP_USERNAME and IROVEE_AUTH_SMTP_PASSWORD must be configured together")
-		}
-		if smtpTLSMode != "" && smtpTLSMode != "none" && smtpTLSMode != "starttls" && smtpTLSMode != "implicit" {
-			report.addError("auth_smtp_tls_mode_invalid",
-				"IROVEE_AUTH_SMTP_TLS_MODE must be one of none, starttls, or implicit")
-		}
-		if smtpTimeoutRaw != "" {
-			d, err := time.ParseDuration(smtpTimeoutRaw)
-			if err != nil || d <= 0 {
-				report.addError("auth_smtp_timeout_invalid", "IROVEE_AUTH_SMTP_TIMEOUT must be a positive Go duration")
-			}
-		}
-		if smtpTLSServerName != "" && strings.ContainsAny(smtpTLSServerName, " \t\r\n/") {
-			report.addError("auth_smtp_tls_server_name_invalid", "IROVEE_AUTH_SMTP_TLS_SERVER_NAME is invalid")
+	if (smtpUsername != "") != (smtpPassword != "") {
+		report.addError("auth_smtp_auth_partial",
+			"IROVEE_AUTH_SMTP_USERNAME and IROVEE_AUTH_SMTP_PASSWORD must be configured together")
+	}
+	if smtpTLSMode != "" && smtpTLSMode != "none" && smtpTLSMode != "starttls" && smtpTLSMode != "implicit" {
+		report.addError("auth_smtp_tls_mode_invalid",
+			"IROVEE_AUTH_SMTP_TLS_MODE must be one of none, starttls, or implicit")
+	}
+	if smtpTimeoutRaw != "" {
+		d, err := time.ParseDuration(smtpTimeoutRaw)
+		if err != nil || d <= 0 {
+			report.addError("auth_smtp_timeout_invalid", "IROVEE_AUTH_SMTP_TIMEOUT must be a positive Go duration")
 		}
 	}
-	if smtpConfigured && smtpFromRaw != "" {
+	if smtpTLSServerName != "" && strings.ContainsAny(smtpTLSServerName, " \t\r\n/") {
+		report.addError("auth_smtp_tls_server_name_invalid", "IROVEE_AUTH_SMTP_TLS_SERVER_NAME is invalid")
+	}
+	if smtpFromRaw != "" {
 		if parsed, err := mail.ParseAddress(smtpFromRaw); err != nil || strings.TrimSpace(parsed.Address) == "" {
 			report.addError("auth_smtp_from_invalid", "IROVEE_AUTH_SMTP_FROM must be a valid RFC 5322 From address")
 		}
 	}
-	if report.Summary.Notifier.WebhookConfigured && resetURL == "" && report.Mode == "production" {
+	if webhookConfigured && resetURL == "" && report.Mode == "production" {
 		report.addWarning("notifier_reset_url_missing",
-			"AUTH_PASSWORD_RESET_URL is not set; password reset links rely on the event recovery host")
-	}
-	if report.Mode == "production" && !report.Summary.Notifier.WebhookConfigured {
-		report.addWarning("notifier_missing",
-			"auth notifier webhook is not configured (AUTH_NOTIFICATION_BASE_URL + AUTH_NOTIFICATION_SERVICE_TOKEN or IROVEE_AUTH_NOTIFIER_WEBHOOK_BASE_URL + IROVEE_AUTH_NOTIFIER_WEBHOOK_TOKEN); email verification, password reset, and mobile OTP notifications are unavailable")
+			"IROVEE_AUTH_PASSWORD_RESET_URL / auth_password_reset_url is not set; password reset links rely on the event recovery host")
 	}
 }
 

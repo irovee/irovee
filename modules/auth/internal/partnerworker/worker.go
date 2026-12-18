@@ -131,7 +131,7 @@ func NewWorker(pool *pgxpool.Pool, deps Deps, cfg WorkerConfig) (*Worker, error)
 	}
 	suffix := strings.TrimSpace(deps.PlatformSuffix)
 	if suffix == "" {
-		suffix = strings.TrimSpace(os.Getenv("AUTH_PARTNER_PLATFORM_SUFFIX"))
+		suffix = envPlatformSuffix()
 	}
 	return &Worker{
 		store: st, svc: svc, ports: deps.Ports, audit: deps.AuditHook,
@@ -219,7 +219,18 @@ func (w *Worker) suffix() string {
 	if w != nil && strings.TrimSpace(w.cfg.PlatformSuffix) != "" {
 		return strings.TrimSpace(w.cfg.PlatformSuffix)
 	}
-	return strings.TrimSpace(os.Getenv("AUTH_PARTNER_PLATFORM_SUFFIX"))
+	return envPlatformSuffix()
+}
+
+// envPlatformSuffix accepts the canonical worker-prefixed env key and the
+// historical shorter alias.
+func envPlatformSuffix() string {
+	for _, key := range []string{"AUTH_PARTNER_WORKER_PLATFORM_SUFFIX", "AUTH_PARTNER_PLATFORM_SUFFIX"} {
+		if value := strings.TrimSpace(os.Getenv(key)); value != "" {
+			return value
+		}
+	}
+	return ""
 }
 
 // RunOnce claims up to limit due runs, executes at most one bounded attempt
